@@ -5,37 +5,491 @@ schema = 1
 [upstream]
 package = "setasign/fpdi"
 version = "2.6.12"
-commit = "f4d38c174b4b348fdc4bff8dc75a2372dd7b40be"     # the full commit SHA of that release
+commit = "f4d38c174b4b348fdc4bff8dc75a2372dd7b40be"
 license = "MIT"
 url = "https://github.com/Setasign/FPDI"
 
-[environment]
-# The normative PHP environment, pinned by digest. Fixtures generated elsewhere are not committed.
-image = "dunglas/frankenphp:1.13.1-php8.4-bookworm@sha256:433c1d21d37e256069cd65fbb475cc0d2f75240e49a20584712bbe155b033814"
-php = "8.4"
-
-[environment.packages]
-"webklex/laravel-pdfmerger" = "1.3.2"
-
-[regenerate]
-setup = "install-php-extensions @composer >/dev/null"
-command = "conformance/generate.sh"
-outputs = ["conformance/fixtures"]
-
 [fixtures]
-count = 0
-source = "self"
+# The fixtures come from their owner, bowerbird-si/laravel-rust-pdf-merge.
+# `scripts/kit parity sync` copies them into `path`; ability ids are shared.
+count = 69
+source = "github.com/bowerbird-si/laravel-rust-pdf-merge@cff457bb540e969635881e8ac4232a310d22ade7:conformance/fixtures"
+path = "testdata/conformance"
 
 [parity]
-level = "partial"
+level = "full"
 verified = 2026-12-16
 
-# One row per upstream ability, all `planned` at first. Mark at least one row core = true.
-# A covered ability names specific tests or cases, for example:
-# tests = ["tests/limit.rs::multibyte_ellipsis", "conformance/cases/str.json#limit-multibyte"]
-# See the php-parity skill.
+# ---------------------------------------------------------------------------
+# PDF Parser & Value Types (setasign/fpdi PdfParser)
+# ---------------------------------------------------------------------------
+
 [[ability]]
-id = "example"
-upstream = "Replace with the first ability of webklex/laravel-pdfmerger"
-status = "planned"
+id = "parser.header_and_version"
+upstream = "PdfParser::getPdfVersion() / PdfReader::getPdfVersion() (header offset, catalog /Version override)"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceParserAndXref/version-basic-14",
+  "conformance_test.go::TestConformanceParserAndXref/version-catalog-override-and-junk-prefix",
+  "conformance_test.go::TestConformanceParserAndXref/parser-missing-header-error",
+  "testdata/conformance/parser_xref.json#version-basic-14",
+  "testdata/conformance/parser_xref.json#version-catalog-override-and-junk-prefix",
+  "testdata/conformance/parser_xref.json#parser-missing-header-error",
+]
+
+[[ability]]
+id = "parser.tokenizer_and_types"
+upstream = "Tokenizer & PdfParser::readValue() (boolean, numeric, name, literal/hex string, array, dict, null, stream, comments)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceReaderPages/page-empty-contents-and-empty-kids-branch",
+  "security_test.go::TestSecurityNestingDepthAndFilterChainLimits",
+  "testdata/conformance/reader_pages.json#page-empty-contents-and-empty-kids-branch",
+]
+
+[[ability]]
+id = "parser.string_and_name_escaping"
+upstream = "PdfString::escape() / unescape() and PdfName::escape() / unescape()"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceParserAndXref/string-escape-basic",
+  "conformance_test.go::TestConformanceParserAndXref/string-unescape-escapes-and-octal",
+  "conformance_test.go::TestConformanceParserAndXref/name-escape-specials",
+  "conformance_test.go::TestConformanceParserAndXref/name-unescape-hex",
+  "testdata/conformance/parser_xref.json#string-escape-basic",
+  "testdata/conformance/parser_xref.json#name-escape-specials",
+]
+
+[[ability]]
+id = "parser.indirect_objects_and_resolve"
+upstream = "PdfParser::getIndirectObject(), PdfType::resolve(), PdfType::flatten() with cycle and nesting guards"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceParserAndXref/parser-cyclic-indirect-ref-error",
+  "security_test.go::TestSecurityCyclicIndirectReference",
+  "testdata/conformance/parser_xref.json#parser-cyclic-indirect-ref-error",
+]
+
+[[ability]]
+id = "parser.catalog"
+upstream = "PdfParser::getCatalog() (trailer /Root resolution)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceParserAndXref/xref-fixed-table",
+  "testdata/conformance/parser_xref.json#xref-fixed-table",
+]
+
+# ---------------------------------------------------------------------------
+# Cross-Reference Tables, Streams & Object Streams (setasign/fpdi CrossReference)
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "xref.table_fixed"
+upstream = "CrossReference + FixedReader (20-byte xref tables, subsections, free entries, faulty subsection shift repair)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceParserAndXref/xref-fixed-table",
+  "conformance_test.go::TestConformanceParserAndXref/xref-shifted-subsection",
+  "testdata/conformance/parser_xref.json#xref-fixed-table",
+  "testdata/conformance/parser_xref.json#xref-shifted-subsection",
+]
+
+[[ability]]
+id = "xref.table_line"
+upstream = "CrossReference + LineReader (fallback for irregular xref line lengths and startref typo)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceParserAndXref/xref-line-fallback",
+  "testdata/conformance/parser_xref.json#xref-line-fallback",
+]
+
+[[ability]]
+id = "xref.incremental_prev"
+upstream = "CrossReference /Prev chain for incremental updates and cyclic /Prev detection"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceParserAndXref/xref-incremental-prev",
+  "conformance_test.go::TestConformanceParserAndXref/xref-cyclic-prev-rejected",
+  "security_test.go::TestSecurityXrefChainDepthLimit",
+  "testdata/conformance/parser_xref.json#xref-incremental-prev",
+  "testdata/conformance/parser_xref.json#xref-cyclic-prev-rejected",
+]
+
+[[ability]]
+id = "xref.encrypted_rejected"
+upstream = "CrossReference::checkForEncryption() rejects encrypted PDFs with /Encrypt in trailer"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceParserAndXref/xref-encrypted-rejected",
+  "security_test.go::TestSecurityEncryptedPDFRejected",
+  "testdata/conformance/parser_xref.json#xref-encrypted-rejected",
+]
+
+[[ability]]
+id = "xref.compressed_stream"
+upstream = "CrossReference PDF 1.5+ /Type /XRef cross-reference streams (free FPDI throws COMPRESSED_XREF)"
+status = "diverged"
+core = true
+reason = "Free setasign/fpdi v2.6.12 rejects PDF 1.5+ compressed cross-reference streams (deferring to a commercial add-on); this port parses /Type /XRef streams, /W, /Index, and hybrid /XRefStm natively."
+tests = [
+  "conformance_test.go::TestConformanceParserAndXref/xref-compressed-stream-php-rejected",
+  "core_test.go::TestPDF15XrefStreamAndObjStmImport",
+  "testdata/conformance/parser_xref.json#xref-compressed-stream-php-rejected",
+]
+
+[[ability]]
+id = "xref.object_streams"
+upstream = "PDF 1.5+ /Type /ObjStm compressed object streams (free FPDI throws COMPRESSED_XREF)"
+status = "diverged"
+core = true
+reason = "Free setasign/fpdi v2.6.12 rejects PDF 1.5+ compressed object streams (deferring to a commercial add-on); this port decodes /Type /ObjStm streams natively with bounded object counts."
+tests = [
+  "conformance_test.go::TestConformanceParserAndXref/xref-compressed-stream-php-rejected",
+  "core_test.go::TestPDF15XrefStreamAndObjStmImport",
+]
+
+# ---------------------------------------------------------------------------
+# Stream Filters (setasign/fpdi PdfParser\Filter)
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "filter.flate"
+upstream = "Flate::decode() (FlateDecode / Fl, zlib + raw deflate fallback, bounded decoded size)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceFilters/flate-basic-zlib",
+  "conformance_test.go::TestConformanceFilters/flate-empty",
+  "conformance_test.go::TestConformanceFilters/flate-corrupt",
+  "security_test.go::TestSecurityZlibBombBounded",
+  "testdata/conformance/filters.json#flate-basic-zlib",
+]
+
+[[ability]]
+id = "filter.lzw"
+upstream = "Lzw::decode() (LZWDecode / LZW, early change, bounded decoded size)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceFilters/lzw-basic",
+  "conformance_test.go::TestConformanceFilters/lzw-unsupported-flavour",
+  "filters_test.go::TestDecodeLZW",
+  "testdata/conformance/filters.json#lzw-basic",
+]
+
+[[ability]]
+id = "filter.ascii85"
+upstream = "Ascii85::decode() (ASCII85Decode / A85, <~..~>, z zero-tuple, whitespace, partial tuples)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceFilters/ascii85-basic",
+  "conformance_test.go::TestConformanceFilters/ascii85-zero-tuple-and-whitespace",
+  "conformance_test.go::TestConformanceFilters/ascii85-partial-2",
+  "conformance_test.go::TestConformanceFilters/ascii85-illegal-char",
+  "conformance_test.go::TestConformanceFilters/ascii85-illegal-length",
+  "testdata/conformance/filters.json#ascii85-basic",
+]
+
+[[ability]]
+id = "filter.ascii_hex"
+upstream = "AsciiHex::decode() / encode() (ASCIIHexDecode / AHx, whitespace, odd nibble padding, > EOD)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceFilters/asciihex-basic",
+  "conformance_test.go::TestConformanceFilters/asciihex-whitespace-and-odd",
+  "conformance_test.go::TestConformanceFilters/asciihex-encode-eod",
+  "conformance_test.go::TestConformanceFilters/asciihex-encode-no-eod",
+  "testdata/conformance/filters.json#asciihex-basic",
+]
+
+[[ability]]
+id = "filter.chained"
+upstream = "PdfStream::getUnfilteredStream() filter array pipelines and unsupported filter errors"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceReaderPages/page-filters-unfiltered-streams",
+  "security_test.go::TestSecurityNestingDepthAndFilterChainLimits",
+  "testdata/conformance/reader_pages.json#page-filters-unfiltered-streams",
+]
+
+[[ability]]
+id = "filter.predictor"
+upstream = "PdfStream /DecodeParms /Predictor (TIFF 2 and PNG 10-15; free FPDI requires commercial add-on)"
+status = "diverged"
+reason = "Free setasign/fpdi v2.6.12 throws IMPLEMENTED_IN_FPDI_PDF_PARSER when /Predictor > 1; this port decodes TIFF Predictor 2 and PNG Predictors 10-15 natively."
+tests = [
+  "filters_test.go::TestApplyPredictorPNGAndTIFF",
+  "core_test.go::TestPDF15XrefStreamAndObjStmImport",
+]
+
+# ---------------------------------------------------------------------------
+# PDF Reader & Page Model (setasign/fpdi PdfReader)
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "reader.page_count"
+upstream = "PdfReader::getPageCount()"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceReaderPages/page-count-basic",
+  "testdata/conformance/reader_pages.json#page-count-basic",
+]
+
+[[ability]]
+id = "reader.page_tree"
+upstream = "PdfReader::getPage() (flat and nested /Pages trees, empty /Kids recovery, cycle detection, bounds check)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceReaderPages/page-empty-contents-and-empty-kids-branch",
+  "conformance_test.go::TestConformanceReaderPages/page-out-of-range-zero",
+  "conformance_test.go::TestConformanceReaderPages/page-out-of-range-high",
+  "conformance_test.go::TestConformanceReaderPages/page-cyclic-pages-tree",
+  "testdata/conformance/reader_pages.json#page-cyclic-pages-tree",
+]
+
+[[ability]]
+id = "reader.page_boundaries"
+upstream = "Page::getBoundary() and PageBoundaries (MediaBox, CropBox, BleedBox, TrimBox, ArtBox, fallback chain)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceReaderPages/page-boxes-all-explicit",
+  "conformance_test.go::TestConformanceReaderPages/page-boxes-fallback-true",
+  "conformance_test.go::TestConformanceReaderPages/page-boxes-fallback-false",
+  "testdata/conformance/reader_pages.json#page-boxes-all-explicit",
+]
+
+[[ability]]
+id = "reader.page_inheritance"
+upstream = "Page::getAttribute() inheritance of Resources, MediaBox, CropBox, and Rotate from /Parent"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceReaderPages/page-inherited-attributes",
+  "security_test.go::TestSecurityCyclicPageTreeAndParentChain",
+  "testdata/conformance/reader_pages.json#page-inherited-attributes",
+]
+
+[[ability]]
+id = "reader.page_rotation_and_size"
+upstream = "Page::getRotation() and Page::getWidthAndHeight() (0/90/180/270 and negative normalization)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceReaderPages/page-rotations-all",
+  "testdata/conformance/reader_pages.json#page-rotations-all",
+]
+
+[[ability]]
+id = "reader.page_content_stream"
+upstream = "Page::getContentStream() (absent, single stream, or array of streams joined by newline)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceReaderPages/page-content-array-concat",
+  "conformance_test.go::TestConformanceReaderPages/page-empty-contents-and-empty-kids-branch",
+  "testdata/conformance/reader_pages.json#page-content-array-concat",
+]
+
+[[ability]]
+id = "reader.external_links"
+upstream = "Page::getExternalLinks() (URI link annotations, normalized Rect and QuadPoints, flattened dicts)"
+status = "covered"
+tests = [
+  "conformance_test.go::TestConformanceReaderPages/page-external-links-normal-and-rotated",
+  "testdata/conformance/reader_pages.json#page-external-links-normal-and-rotated",
+]
+
+# ---------------------------------------------------------------------------
+# FPDI Template Import & Minimal FPDF Writer (setasign/fpdi + setasign/fpdf)
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "fpdi.set_source_file"
+upstream = "Fpdi::setSourceFile() / setSourceFileWithParserParams() (returns page count, bumps min PDF version)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceFPDIImportAndWriter/import-basic-a4-mm",
+  "conformance_test.go::TestConformanceFPDIImportAndWriter/import-version-bump-from-source-16",
+  "conformance_test.go::TestConformanceFPDIImportAndWriter/import-without-source-error",
+  "testdata/conformance/fpdi_import.json#import-version-bump-from-source-16",
+]
+
+[[ability]]
+id = "fpdi.import_page"
+upstream = "Fpdi::importPage() (Form XObject, BBox, Resources, Matrix, Group transparency, dedup cache, external links)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceFPDIImportAndWriter/import-boxes-and-adjust-page-size-pt",
+  "conformance_test.go::TestConformanceFPDIImportAndWriter/import-rotations-all-angles",
+  "conformance_test.go::TestConformanceFPDIImportAndWriter/import-dedup-same-page-id",
+  "conformance_test.go::TestConformanceFPDIImportAndWriter/import-invalid-box-error",
+  "conformance_test.go::TestConformanceFPDIImportAndWriter/import-external-links",
+  "testdata/conformance/fpdi_import.json#import-rotations-all-angles",
+]
+
+[[ability]]
+id = "fpdi.get_template_size"
+upstream = "Fpdi::getTemplateSize() / getImportedPageSize() (aspect-ratio scaling, orientation L/P, positive guard)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceFPDIImportAndWriter/import-template-size-calculations",
+  "conformance_test.go::TestConformanceFPDIImportAndWriter/import-invalid-size-zero-error",
+  "testdata/conformance/fpdi_import.json#import-template-size-calculations",
+]
+
+[[ability]]
+id = "fpdi.use_template"
+upstream = "Fpdi::useTemplate() / useImportedPage() (position, scaling, adjustPageSize, overlay/stamp, external links)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceFPDIImportAndWriter/import-overlay-and-position-scale",
+  "conformance_test.go::TestConformanceFPDIImportAndWriter/import-boxes-and-adjust-page-size-pt",
+  "conformance_test.go::TestConformanceFPDIImportAndWriter/import-external-links",
+  "testdata/conformance/fpdi_import.json#import-overlay-and-position-scale",
+]
+
+[[ability]]
+id = "fpdi.custom_templates"
+upstream = "FpdfTpl::beginTemplate() / endTemplate() / useTemplate() reusable Form XObject templates"
+status = "covered"
+tests = [
+  "conformance_test.go::TestConformanceFPDIImportAndWriter/import-custom-fpdf-template-and-metadata",
+  "cookbook_test.go::TestCookbookOverlayStampAndVectorBadge",
+  "testdata/conformance/fpdi_import.json#import-custom-fpdf-template-and-metadata",
+]
+
+[[ability]]
+id = "fpdi.writer_pages_and_units"
+upstream = "Minimal FPDF 1.9.0 writer (orientation P/L, units pt/mm/cm/in, A3/A4/A5/Letter/Legal/custom, AddPage, setPageFormat, compression, metadata, Output)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceFPDIImportAndWriter/import-units-cm-and-custom-page-rotation",
+  "conformance_test.go::TestConformanceFPDIImportAndWriter/import-units-in-legal",
+  "conformance_test.go::TestConformanceFPDIImportAndWriter/import-custom-fpdf-template-and-metadata",
+  "testdata/conformance/fpdi_import.json#import-units-cm-and-custom-page-rotation",
+]
+
+[[ability]]
+id = "fpdi.cleanup"
+upstream = "Fpdi::cleanUp() releases loaded source readers"
+status = "covered"
+tests = [
+  "core_test.go::TestDocumentImportBoxesRotationLinksAndTemplates",
+]
+
+[[ability]]
+id = "fpdi.php_writer_backends"
+upstream = "setasign\\Fpdi\\Tcpdf\\Fpdi and setasign\\Fpdi\\Tfpdf\\Fpdi PHP writer class adapters"
+status = "diverged"
+reason = "TCPDF and tFPDF are PHP-only third-party writer classes; this Go port ships the built-in minimal FPDF 1.9.0 writer directly."
+
+# ---------------------------------------------------------------------------
+# Laravel PDFMerger Wrapper (webklex/laravel-pdfmerger 1.3.2)
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "merger.init"
+upstream = "PDFMerger::init() resets internal FPDI document and queued files"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformancePDFMerger/merger-init-resets-queue",
+  "testdata/conformance/pdf_merger.json#merger-init-resets-queue",
+]
+
+[[ability]]
+id = "merger.add_pdf_and_string"
+upstream = "PDFMerger::addPDF() / addString() queues file path or raw bytes with page selection and orientation"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformancePDFMerger/merger-selected-pages-reordered",
+  "conformance_test.go::TestConformancePDFMerger/merger-invalid-pages-error",
+  "conformance_test.go::TestConformancePDFMerger/merger-missing-file-error",
+  "testdata/conformance/pdf_merger.json#merger-selected-pages-reordered",
+]
+
+[[ability]]
+id = "merger.merge"
+upstream = "PDFMerger::merge() merges queued documents with per-file, global, or automatic page orientation"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformancePDFMerger/merger-two-files-all-auto-orientation",
+  "conformance_test.go::TestConformancePDFMerger/merger-global-orientation-override",
+  "conformance_test.go::TestConformancePDFMerger/merger-empty-error",
+  "conformance_test.go::TestConformancePDFMerger/merger-out-of-range-page-error",
+  "testdata/conformance/pdf_merger.json#merger-two-files-all-auto-orientation",
+]
+
+[[ability]]
+id = "merger.duplex_merge"
+upstream = "PDFMerger::duplexMerge() inserts a blank page after documents leaving an odd page count"
+status = "diverged"
+core = true
+reason = "webklex/laravel-pdfmerger 1.3.2 accesses protected property FPDF::$page inside doMerge(), raising a PHP Error on FPDF 1.8+/1.9; this port implements the documented duplex blank-page padding using PageCount() % 2."
+tests = [
+  "conformance_test.go::TestConformancePDFMerger/merger-duplex-odd-adds-blank-page",
+  "conformance_test.go::TestConformanceFPDIImportAndWriter/import-duplex-padding-pattern",
+  "testdata/conformance/pdf_merger.json#merger-duplex-odd-adds-blank-page",
+]
+
+[[ability]]
+id = "merger.set_file_name"
+upstream = "PDFMerger::setFileName() sets output filename (default 'undefined.pdf')"
+status = "covered"
+core = true
+tests = [
+  "core_test.go::TestMergerMergeAndDuplexMerge",
+  "laravelpdfmerge/laravelpdfmerge_test.go::TestPackageRegistrationHTTPResponsesUploadAndStorage",
+]
+
+[[ability]]
+id = "merger.output_and_save"
+upstream = "PDFMerger::output() / save() returns merged PDF bytes or writes to filesystem"
+status = "covered"
+core = true
+tests = [
+  "core_test.go::TestMergerMergeAndDuplexMerge",
+  "laravelpdfmerge/laravelpdfmerge_test.go::TestPackageRegistrationHTTPResponsesUploadAndStorage",
+]
+
+[[ability]]
+id = "merger.stream_and_download"
+upstream = "PDFMerger::stream() / download() returns inline or attachment HTTP response with application/pdf"
+status = "covered"
+core = true
+tests = [
+  "laravelpdfmerge/laravelpdfmerge_test.go::TestPackageRegistrationHTTPResponsesUploadAndStorage",
+  "laravelpdfmerge/laravelpdfmerge_test.go::TestFilenameHeaderInjectionRejectedAndUnicodeEncoded",
+]
+
+[[ability]]
+id = "laravel.service_provider_and_facade"
+upstream = "PDFMergerServiceProvider and PDFMergerFacade container registration"
+status = "covered"
+core = true
+tests = [
+  "laravelpdfmerge/laravelpdfmerge_test.go::TestPackageRegistrationHTTPResponsesUploadAndStorage",
+  "laravelpdfmerge/laravelpdfmerge_test.go::TestConfigValidationAndNilGuards",
+]

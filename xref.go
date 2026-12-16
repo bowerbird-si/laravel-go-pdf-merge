@@ -25,6 +25,7 @@ type crossReference struct {
 	parser           *Parser
 	fileHeaderOffset int
 	trailer          *Dictionary
+	sectionsRead     int
 	entries          map[int]xrefEntry
 	objStreamCache   map[int]map[int]Value
 }
@@ -115,6 +116,7 @@ func parseCrossReference(p *Parser, headerOffset int) (*crossReference, error) {
 	if xref.trailer == nil {
 		return nil, ErrNoXref
 	}
+	xref.sectionsRead = sectionsRead
 
 	return xref, nil
 }

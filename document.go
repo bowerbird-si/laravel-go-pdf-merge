@@ -1261,6 +1261,32 @@ func (d *Document) GetTemplateSize(tpl TemplateID, width, height float64) (Templ
 	}, nil
 }
 
+// GetTemplateSizeWith computes the template size using functional [UseOption] parameters
+// ([WithWidth] and [WithHeight]). Unlike [Document.GetTemplateSize], explicitly passing
+// `WithWidth(0)` or `WithHeight(0)` returns [ErrInvalidDimension], matching PHP FPDI.
+func (d *Document) GetTemplateSizeWith(tpl TemplateID, opts ...UseOption) (TemplateSize, error) {
+	var cfg useConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	var w, h float64
+	if cfg.width != nil {
+		if !isPositiveFinite(*cfg.width) {
+			return TemplateSize{}, ErrInvalidDimension
+		}
+		w = *cfg.width
+	}
+	if cfg.height != nil {
+		if !isPositiveFinite(*cfg.height) {
+			return TemplateSize{}, ErrInvalidDimension
+		}
+		h = *cfg.height
+	}
+	return d.GetTemplateSize(tpl, w, h)
+}
+
 // UseTemplate places a user template or imported page onto the current page (or active user template)
 // and returns the placed [TemplateSize].
 //

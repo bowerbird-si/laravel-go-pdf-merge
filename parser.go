@@ -134,6 +134,34 @@ func (p *Parser) Trailer() (*Dictionary, error) {
 	return xref.trailer, nil
 }
 
+// XrefSize returns the /Size integer from the primary trailer dictionary.
+// PHP equivalent: setasign\Fpdi\PdfParser\CrossReference\CrossReference::getSize().
+func (p *Parser) XrefSize() (int, error) {
+	trailer, err := p.Trailer()
+	if err != nil {
+		return 0, err
+	}
+	val, err := p.Resolve(trailer.Get("Size"))
+	if err != nil {
+		return 0, err
+	}
+	n, ok := NumericInt(val)
+	if !ok {
+		return 0, fmt.Errorf("%w: trailer /Size is not numeric", ErrInvalidType)
+	}
+	return int(n), nil
+}
+
+// XrefSectionCount returns the number of cross-reference sections loaded across /Prev and /XRefStm chains.
+// PHP equivalent: count(CrossReference::getReaders()).
+func (p *Parser) XrefSectionCount() (int, error) {
+	xref, err := p.crossRef()
+	if err != nil {
+		return 0, err
+	}
+	return xref.sectionsRead, nil
+}
+
 // Catalog returns the document's root /Catalog dictionary.
 // PHP equivalent: setasign\Fpdi\PdfParser\PdfParser::getCatalog().
 func (p *Parser) Catalog() (*Dictionary, error) {

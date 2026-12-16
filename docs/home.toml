@@ -1,0 +1,111 @@
+tagline = "Go port of setasign/fpdi and webklex/laravel-pdfmerger: parse PDFs, import page templates, and merge documents."
+lead = "Stdlib-only Go PDF parser, FPDI page template importer, minimal FPDF writer, and webklex/laravel-pdfmerger API with PDF 1.5 xref and object streams, Flate/LZW/ASCII85/ASCIIHex filters, PNG/TIFF predictors, bounded untrusted-PDF security limits, and a Laravel for Go v0.3.0 adapter."
+install = "go get github.com/bowerbird-si/laravel-go-pdf-merge"
+
+[[feature]]
+title = "Stdlib-only core package"
+text = "The root pdfmerge package uses only the Go standard library with zero external dependencies and no temporary files for in-memory merges."
+
+[[feature]]
+title = "PDF 1.4 and 1.5+ parser"
+text = "Read classic xref tables, incremental /Prev chains, hybrid /XRefStm, PDF 1.5 /Type /XRef streams, and /Type /ObjStm compressed object streams."
+
+[[feature]]
+title = "FPDI page template import"
+text = "Import pages as Form XObjects with MediaBox, CropBox, BleedBox, TrimBox, ArtBox, rotation normalization, transparency groups, and external URI links."
+
+[[feature]]
+title = "Merge, duplex merge, and overlays"
+text = "Combine files, byte slices, and page ranges with automatic or overridden orientation, duplex blank-page padding, and custom reusable templates."
+
+[[feature]]
+title = "Bounded untrusted-PDF security"
+text = "Enforce cycle detection on xref, object, and page graphs, per-stream and per-document decompression caps, nesting limits, and object/output ceilings."
+
+[[feature]]
+title = "Laravel for Go v0.3.0 adapter"
+text = "Register shared defaults with laravelpdfmerge.New, accept multipart uploads safely, save to storage disks, and return inline or attachment PDF responses."
+
+[[example]]
+title = "Merge PDFs with page ranges"
+text = "Combine multiple PDFs in memory with automatic orientation detection or duplex blank-page padding."
+lang = "go"
+code = '''
+merger, err := pdfmerge.NewMerger()
+if err != nil {
+	return err
+}
+if err := merger.AddBytes(firstPDF, pdfmerge.AllPages(), pdfmerge.OrientationAuto); err != nil {
+	return err
+}
+pages, err := pdfmerge.ParsePageRange("1, 3-4")
+if err != nil {
+	return err
+}
+if err := merger.AddBytes(secondPDF, pages, pdfmerge.OrientationPortrait); err != nil {
+	return err
+}
+if err := merger.DuplexMerge(); err != nil {
+	return err
+}
+mergedBytes, err := merger.Output()
+'''
+
+[[example]]
+title = "Overlay a stamp onto imported pages"
+text = "Use Document directly to import a page box, adjust page dimensions, and draw a second template on top."
+lang = "go"
+code = '''
+doc, err := pdfmerge.NewDocument(pdfmerge.WithUnit(pdfmerge.UnitPT))
+if err != nil {
+	return err
+}
+if _, err := doc.SetSourceBytes(stampPDF); err != nil {
+	return err
+}
+stamp, err := doc.ImportPage(1)
+if err != nil {
+	return err
+}
+if _, err := doc.SetSourceBytes(basePDF); err != nil {
+	return err
+}
+page, err := doc.ImportPage(1, pdfmerge.WithPageBox(pdfmerge.CropBox))
+if err != nil {
+	return err
+}
+if err := doc.AddPage(pdfmerge.OrientationPortrait, pdfmerge.PageSizeA4, 0); err != nil {
+	return err
+}
+if _, err := doc.UseTemplate(page, pdfmerge.WithAdjustPageSize(true)); err != nil {
+	return err
+}
+if _, err := doc.UseTemplate(stamp, pdfmerge.WithPosition(36, 36), pdfmerge.WithWidth(140)); err != nil {
+	return err
+}
+out, err := doc.Output()
+'''
+
+[[example]]
+title = "Return a merged PDF download in Laravel for Go"
+text = "Obtain a fresh per-request merger from laravelpdfmerge.From(r) and stream or download the merged PDF."
+lang = "go"
+code = '''
+router.Get("/packet.pdf", func(r *web.Request) *web.Response {
+	merger, err := laravelpdfmerge.From(r).Init()
+	if err != nil {
+		return web.Text(err.Error()).WithStatus(http.StatusInternalServerError)
+	}
+	if err := merger.AddBytes(firstPDF, pdfmerge.AllPages(), pdfmerge.OrientationAuto); err != nil {
+		return web.Text(err.Error()).WithStatus(http.StatusUnprocessableEntity)
+	}
+	if err := merger.Merge(); err != nil {
+		return web.Text(err.Error()).WithStatus(http.StatusUnprocessableEntity)
+	}
+	resp, err := merger.Download("packet.pdf")
+	if err != nil {
+		return web.Text(err.Error()).WithStatus(http.StatusInternalServerError)
+	}
+	return resp
+})
+'''
