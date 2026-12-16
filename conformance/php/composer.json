@@ -1,0 +1,13 @@
+{
+    "name": "bowerbird-si/laravel-go-pdf-merge-conformance",
+    "description": "The PHP oracle for laravel-go-pdf-merge's conformance fixtures.",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": "^8.4",
+        "webklex/laravel-pdfmerger": "1.3.2"
+    },
+    "config": {
+        "sort-packages": true
+    }
+}
