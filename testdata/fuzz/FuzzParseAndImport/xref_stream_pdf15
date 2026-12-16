@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("%PDF-1.5\n1 0 obj<</Type/XRef/Size 2/W[1 2 1]/Root 1 0 R/Length 8>>stream\n\x00\x00\x00\x00\x01\x00\t\x00\nendstream\nendobj\nstartxref\n9\n%%EOF")

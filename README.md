@@ -4,7 +4,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-go-pdf-merge/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-go-pdf-merge/actions/workflows/ci.yml) [![status: pre-release](https://img.shields.io/badge/status-pre--release-orange?style=flat)](#status-and-licence) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](https://github.com/bowerbird-si/laravel-go-pdf-merge/blob/main/docs/index.md) [![PHP parity: partial](https://img.shields.io/badge/parity-partial%20%C2%B7%200%20fixtures-yellow?style=flat&logo=php)](#php-parity) [![Go 1.27](https://img.shields.io/badge/Go-1.27-blue?style=flat&logo=go)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE)
 <!-- /kit:badges -->
 
-Go port of [`webklex/laravel-pdfmerger`](https://github.com/Webklex/laravel-pdfmerger) and [`setasign/fpdi`](https://github.com/Setasign/FPDI): PDF parsing, page template import and PDF merging for Laravel for Go.
+Go port of [`setasign/fpdi`](https://github.com/Setasign/FPDI) and [`webklex/laravel-pdfmerger`](https://github.com/Webklex/laravel-pdfmerger): parse existing PDFs, import pages as templates, and merge PDF documents for Laravel for Go.
 
 It aims to produce the same output as the PHP package on Laravel for Go, and is tested against fixtures
 that PHP itself generates.
@@ -38,7 +38,7 @@ The same code is in [`example_test.go`](example_test.go); CI compiles it, and ru
 ## PHP parity
 
 <!-- kit:parity -->
-Follows [webklex/laravel-pdfmerger](https://github.com/Webklex/laravel-pdfmerger) 1.3.2 (commit `de88152c793f`).
+Follows [setasign/fpdi](https://github.com/Setasign/FPDI) 2.6.12 (commit `f4d38c174b4b`).
 
 | Parity level | Abilities | Covered | Diverged | Planned | PHP fixtures | Last verified |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -66,10 +66,13 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-pdf-merge/blob/main/d
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-2 tests · 0 PHP fixtures (counted by `kit readme`)
+22 tests · 0 PHP fixtures · 2 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->
+## Related packages
+
+- [`laravel-rust-pdf-merge`](https://github.com/bowerbird-si/laravel-rust-pdf-merge): the Rust version of this package.
 <!-- /kit:related -->
 
 ## Contributing

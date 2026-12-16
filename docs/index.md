@@ -1,6 +1,6 @@
 # laravel-go-pdf-merge
 
-Go port of [`webklex/laravel-pdfmerger`](https://github.com/Webklex/laravel-pdfmerger) and [`setasign/fpdi`](https://github.com/Setasign/FPDI): PDF parsing, page template import and PDF merging for Laravel for Go.
+Go port of [`setasign/fpdi`](https://github.com/Setasign/FPDI) and [`webklex/laravel-pdfmerger`](https://github.com/Webklex/laravel-pdfmerger): parse existing PDFs, import pages as templates, and merge PDF documents for Laravel for Go.
 
 | If you want to… | Read |
 | --- | --- |

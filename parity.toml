@@ -3,11 +3,11 @@
 schema = 1
 
 [upstream]
-package = "webklex/laravel-pdfmerger"
-version = "1.3.2"
-commit = "de88152c793fb190631a050688478f4a18bbac22"     # the full commit SHA of that release
+package = "setasign/fpdi"
+version = "2.6.12"
+commit = "f4d38c174b4b348fdc4bff8dc75a2372dd7b40be"     # the full commit SHA of that release
 license = "MIT"
-url = "https://github.com/Webklex/laravel-pdfmerger"
+url = "https://github.com/Setasign/FPDI"
 
 [environment]
 # The normative PHP environment, pinned by digest. Fixtures generated elsewhere are not committed.
