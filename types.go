@@ -121,7 +121,7 @@ func UnescapeName(s string) string {
 func EscapeName(s string) string {
 	var b strings.Builder
 	changed := false
-	for i := 0; i < len(s); i++ {
+	for i := range s {
 		c := s[i]
 		if c <= 0x21 || c >= 0x7e || isPDFDelimiter(c) || c == '#' {
 			if !changed {
@@ -272,7 +272,7 @@ func (h HexString) Decode() ([]byte, error) {
 func DecodeHexString(s string) ([]byte, error) {
 	var clean strings.Builder
 	clean.Grow(len(s))
-	for i := 0; i < len(s); i++ {
+	for i := range s {
 		c := s[i]
 		if isPDFWhitespace(c) {
 			continue

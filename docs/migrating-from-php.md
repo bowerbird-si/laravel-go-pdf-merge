@@ -118,3 +118,6 @@ pdfBytes, err := doc.Output()
 - **Duplex merge blank-page padding (`merger.duplex_merge`):** `webklex/laravel-pdfmerger` 1.3.2 accesses protected property `FPDF::$page` inside `doMerge()`, which fails on FPDF 1.8+/1.9. This Go port implements the documented duplex blank-page padding using `PageCount() % 2`.
 - **In-memory `AddBytes` / `AddString`:** PHP's `PDFMerger::addString()` writes a random temporary file under `storage/tmp/` and deletes it in `__destruct()`. Go keeps raw bytes in memory and never touches disk for `AddBytes`, `AddString`, or `AddReader`.
 - **Explicit error returns and typed `PageSelection`:** Rather than throwing exceptions or echoing headers directly to stdout, Go methods return sentinel errors inspectable with `errors.Is`, and `Stream`/`Download` return `*web.Response` values with CR/LF filename validation.
+- **`/DecodeParms` of a content stream that is kept as it is:** a page with one content stream keeps that stream, compressed as it is. FPDI copies its `/Filter` and leaves `/DecodeParms` out, so that a stream with a predictor in it no longer decodes in the document FPDI writes. This port copies both.
+
+What is the same in PHP, and what is not, is in the [README](../README.md#differences-from-php): encrypted and signed documents, the limits of this port, and the bytes of the document written.

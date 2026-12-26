@@ -9,22 +9,23 @@ Because PDF files are complex binary containers that frequently come from untrus
 | Limit | Default | Protects against |
 | --- | --- | --- |
 | `MaxInputBytes` | 64 MiB | Oversized input intake from `io.Reader`, files, or uploads |
-| `MaxDecompressedBytes` | 32 MiB | Single-stream Flate, LZW, ASCII85, ASCIIHex, or predictor bombs |
-| `MaxTotalDecompressedBytes` | 128 MiB | Multi-stream cumulative decompression memory amplification |
-| `MaxFilterChainLength` | 8 | Nested compression pipelines (Flate inside Flate) |
+| `MaxDecompressedBytes` | 32 MiB | A compression bomb in one stream, with any filter and at every stage of a chain of filters |
+| `MaxTotalDecompressedBytes` | 128 MiB | Many streams that each stay under the limit above, in one document |
 | `MaxNestedObjectDepth` | 20 | Deeply nested direct arrays and dictionaries |
-| `MaxNestedObjectCount` | 50,000 | Oversized direct container fan-out |
-| `MaxObjectCount` | 100,000 | Huge xref tables, xref streams, or object copy graphs |
-| `MaxObjectStreamObjects` | 10,000 | Oversized `/ObjStm` compressed object streams |
-| `MaxXrefChainDepth` | 64 | Long `/Prev` and `/XRefStm` chains (cycles always rejected) |
-| `MaxIndirectRefDepth` | 64 | Long indirect reference and flatten chains (cycles always rejected) |
-| `MaxPageTreeDepth` | 64 | Deep `/Pages` trees and `/Parent` chains (cycles always rejected) |
-| `MaxPageCount` | 10,000 | Pathological page counts in input or merged output |
-| `MaxOutputBytes` | 256 MiB | Unbounded serialized PDF buffers |
+| `MaxNestedObjectCount` | 50,000 | More values and keys in one object than the limit |
+| `MaxXrefEntries` | 500,000 | A cross-reference table with very many entries |
+| `MaxObjectCount` | 500,000 | Huge object copy graphs |
+| `MaxObjectStreamObjects` | 10,000 | An object stream whose `/N` is above the limit |
+| `MaxOutputBytes` | 256 MiB | A small document whose pages share one large content stream or one large `/Resources` dictionary, which are written once per page |
+| `MaxPageCount` | 100,000 | A page tree with more pages than the limit |
+| `TrailerSearchLength` | 5500 bytes | The window at the end of the document in which `startxref` is looked for |
+
+FPDI has four of these limits: `MaxDecompressedBytes`, `MaxNestedObjectDepth`, `MaxNestedObjectCount` and `TrailerSearchLength` have the values of `setasign/fpdi` 2.6.12. The other seven are this port's own, and they are why a document can be refused here that PHP merges. `MaxXrefEntries` counts the entries that exist, as FPDI reads them: a `/Size` far larger than the table costs nothing.
 
 In addition:
 
-- Encrypted PDFs (`/Encrypt` in trailer or xref stream) are rejected immediately with `ErrEncrypted`.
+- Encrypted PDFs (`/Encrypt` in trailer or xref stream) are rejected immediately with `ErrEncrypted`, as FPDI throws `CrossReferenceException::ENCRYPTED`. Nothing is decrypted.
+- Signed PDFs are not encrypted. The pages are imported, their URI links are kept, and the merged document is unsigned: the port writes no `/AcroForm`, no `/Sig` and no `/ByteRange`, as FPDI writes none. Sign the merged document again where it has to be signed.
 - `laravelpdfmerge.Merger.AddUpload` opens upload paths with `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` on Unix and requires regular files.
 - `laravelpdfmerge.Merger.Stream` and `Download` reject filenames containing `\r`, `\n`, or NUL bytes, strip path prefixes with `filepath.Base`, and encode non-ASCII filenames using RFC 5987.
 

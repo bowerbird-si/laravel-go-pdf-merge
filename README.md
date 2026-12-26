@@ -1,12 +1,12 @@
 # laravel-go-pdf-merge
 
 <!-- kit:badges -->
-[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-go-pdf-merge/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-go-pdf-merge/actions/workflows/ci.yml) [![status: pre-release](https://img.shields.io/badge/status-pre--release-orange?style=flat)](#status-and-licence) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](https://oss.bowerbird.si/go-pdf-merge/) [![PHP parity: full](https://img.shields.io/badge/parity-full%20%C2%B7%2069%20fixtures-brightgreen?style=flat&logo=php)](#php-parity) [![Go 1.27](https://img.shields.io/badge/Go-1.27-blue?style=flat&logo=go)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-go-pdf-merge/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-go-pdf-merge/actions/workflows/ci.yml) [![status: pre-release](https://img.shields.io/badge/status-pre--release-orange?style=flat)](#status-and-licence) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](https://oss.bowerbird.si/go-pdf-merge/) [![PHP parity: full](https://img.shields.io/badge/parity-full%20%C2%B7%2069%20fixtures-brightgreen?style=flat&logo=php)](#php-parity) [![Go 1.27](https://img.shields.io/badge/Go-1.27-blue?style=flat&logo=go)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE) [![Discord](https://img.shields.io/badge/community-Discord-5865F2?style=flat&logo=discord)](https://bowerbird.si/community)
 <!-- /kit:badges -->
 
 Go port of [`setasign/fpdi`](https://github.com/Setasign/FPDI) and [`webklex/laravel-pdfmerger`](https://github.com/Webklex/laravel-pdfmerger): parse existing PDFs, import pages as reusable Form XObject templates, and merge PDF documents for Laravel for Go.
 
-The root `pdfmerge` package depends only on the Go standard library and enforces bounded security limits for untrusted PDF input. The `laravelpdfmerge` subpackage integrates with Laravel for Go (`go.laravel.com` v0.3.0) for service registration, multipart uploads, storage disks, and HTTP PDF responses.
+The root `pdfmerge` package depends only on the Go standard library and enforces bounded security limits for untrusted PDF input. The `laravelpdfmerge` subpackage integrates with Laravel for Go (`go.laravel.com` v0.5.0) for service registration, multipart uploads, storage disks, and HTTP PDF responses.
 
 **Status:** in development, not released yet.
 
@@ -111,6 +111,18 @@ Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/larav
 - **PHP-only writer backends (`fpdi.php_writer_backends`):** `TCPDF` and `tFPDF` are PHP-only third-party writer classes; this Go port ships its own minimal FPDF 1.9.0 writer directly.
 - **Duplex merge blank-page padding (`merger.duplex_merge`):** `webklex/laravel-pdfmerger` 1.3.2 accesses protected property `FPDF::$page` inside `doMerge()`, raising a PHP error on FPDF 1.8+/1.9. This port implements the documented duplex blank-page padding using `PageCount() % 2`.
 - **In-memory inputs and typed errors:** `AddBytes` and `AddString` work purely in memory without creating temporary files, and HTTP helpers (`Stream`, `Download`) return `*web.Response` values with CR/LF filename validation.
+- **`/DecodeParms` of a content stream that is kept as it is:** a page with one content stream keeps that stream, compressed as it is. FPDI copies its `/Filter` and leaves `/DecodeParms` out, so that a stream with a predictor in it no longer decodes in the document FPDI writes. This port copies both.
+- **The bytes of the document written:** it has the same objects as the one FPDF writes, but it is not byte for byte the same: the `/Producer` names this port instead of `FPDF 1.9`, and the streams are compressed by Go's `compress/zlib`.
+
+Three behaviours are the same as in PHP and are easy to mistake for gaps:
+
+- **Encrypted documents:** `setasign/fpdi` 2.6.12 throws `CrossReferenceException::ENCRYPTED` for a document whose trailer has an `/Encrypt` entry. This port returns `ErrEncrypted`. Neither decrypts.
+- **Signed documents:** a signature is not encryption. FPDI imports the pages, keeps their URI links, and writes no `/AcroForm`, no `/Sig` and no `/ByteRange`: the merged document is unsigned. This port writes the same.
+- **The creation date:** the `/CreationDate` of the merged document is the date and time at which it was written, as with FPDF; this port writes those of UTC.
+
+## Limits of this port
+
+FPDI limits little: 32 MiB decoded for one stream, a nesting of 20 and 50,000 values in one object. Beyond these, PHP stops when it runs out of memory or time. This port has the limits in [Security](docs/security.md) and returns `ErrDecompressedSizeExceeded`, `ErrInputSizeExceeded`, `ErrObjectCountExceeded` or `ErrOutputSizeExceeded` where a document passes one, so there are documents that PHP merges and this port refuses: one whose streams decode to more than 128 MiB, or whose output would be larger than 256 MiB. Every limit can be raised with `Limits`. In the other direction, a stream whose `/Length` is in the gigabytes makes PHP ask for that much memory, where this port reads the stream up to where it ends. A document with a cycle, in a page tree or across `/Prev` sections, is refused with `ErrCyclicXref`, `ErrCyclicPageTree` or `ErrCyclicReference`; FPDI reports a cycle under its other exceptions.
 
 ## Installation and configuration
 
@@ -121,11 +133,11 @@ See the [guide](docs/index.md), [Getting started](docs/getting-started.md), [Coo
 <!-- kit:compatibility -->
 | Module | Framework | Lowest supported | Latest tested | Go |
 | --- | --- | --- | --- | --- |
-| `github.com/bowerbird-si/laravel-go-pdf-merge` | `go.laravel.com` v0.3.0 | v0.3.0 | v0.3.0 | 1.27 |
+| `github.com/bowerbird-si/laravel-go-pdf-merge` | `go.laravel.com` v0.5.0 | v0.5.0 | v0.5.0 | 1.27 |
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-33 tests · 69 PHP fixtures · 2 fuzz targets (counted by `kit readme`)
+40 tests · 69 PHP fixtures · 2 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

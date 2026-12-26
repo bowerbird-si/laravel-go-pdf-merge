@@ -413,7 +413,7 @@ func NewDocument(opts ...Option) (*Document, error) {
 		fillColor:      "0 g",
 		zoomMode:       "default",
 		layoutMode:     "default",
-		metadata:       []DictEntry{{Key: "Producer", Value: String{Value: "FPDF 1.9"}}},
+		metadata:       []DictEntry{{Key: "Producer", Value: String{Value: "laravel-go-pdf-merge"}}},
 		pdfVersion:     "1.3",
 		templates:      make(map[TemplateID]*userTemplate),
 		readers:        make(map[string]*Reader),
@@ -1970,9 +1970,10 @@ func (d *Document) putInfo() {
 	d.putLine("/CreationDate (" + formatPDFDate(t) + ")")
 }
 
-// formatPDFDate is the date as FPDF writes it: PHP's date('YmdHis'), with a `D:` in front.
+// formatPDFDate is the date as FPDF writes it: PHP's date('YmdHisO'), which ends in the offset
+// from UTC, with a `D:` in front. The time is UTC, so the offset is +00'00'.
 func formatPDFDate(t time.Time) string {
-	return "D:" + t.Format("20060102150405")
+	return "D:" + t.UTC().Format("20060102150405") + "+00'00'"
 }
 
 func (d *Document) putCatalog() {
@@ -2007,7 +2008,7 @@ func (d *Document) putCatalog() {
 func fpdfEscape(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
+	for i := range s {
 		switch s[i] {
 		case '\\':
 			b.WriteString(`\\`)
@@ -2026,7 +2027,7 @@ func fpdfEscape(s string) string {
 
 func fpdfTextString(s string) string {
 	isASCII := true
-	for i := 0; i < len(s); i++ {
+	for i := range s {
 		if s[i] > 127 {
 			isASCII = false
 			break

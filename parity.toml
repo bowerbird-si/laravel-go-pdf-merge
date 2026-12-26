@@ -45,7 +45,7 @@ status = "covered"
 core = true
 tests = [
   "conformance_test.go::TestConformanceReaderPages/page-empty-contents-and-empty-kids-branch",
-  "security_test.go::TestSecurityNestingDepthAndFilterChainLimits",
+  "security_test.go::TestSecurityNestingDepthLimit",
   "testdata/conformance/reader_pages.json#page-empty-contents-and-empty-kids-branch",
 ]
 
@@ -94,6 +94,7 @@ upstream = "CrossReference + FixedReader (20-byte xref tables, subsections, free
 status = "covered"
 core = true
 tests = [
+  "security_test.go::TestSecurityObjectInTwoSubsectionsIsReadFromTheFirst",
   "conformance_test.go::TestConformanceParserAndXref/xref-fixed-table",
   "conformance_test.go::TestConformanceParserAndXref/xref-shifted-subsection",
   "testdata/conformance/parser_xref.json#xref-fixed-table",
@@ -118,7 +119,7 @@ core = true
 tests = [
   "conformance_test.go::TestConformanceParserAndXref/xref-incremental-prev",
   "conformance_test.go::TestConformanceParserAndXref/xref-cyclic-prev-rejected",
-  "security_test.go::TestSecurityXrefChainDepthLimit",
+  "security_test.go::TestSecurityLongXrefChainIsRead",
   "testdata/conformance/parser_xref.json#xref-incremental-prev",
   "testdata/conformance/parser_xref.json#xref-cyclic-prev-rejected",
 ]
@@ -129,6 +130,7 @@ upstream = "CrossReference::checkForEncryption() rejects encrypted PDFs with /En
 status = "covered"
 core = true
 tests = [
+  "security_test.go::TestSecuritySignedDocumentIsImportedUnsigned",
   "conformance_test.go::TestConformanceParserAndXref/xref-encrypted-rejected",
   "security_test.go::TestSecurityEncryptedPDFRejected",
   "testdata/conformance/parser_xref.json#xref-encrypted-rejected",
@@ -220,7 +222,6 @@ status = "covered"
 core = true
 tests = [
   "conformance_test.go::TestConformanceReaderPages/page-filters-unfiltered-streams",
-  "security_test.go::TestSecurityNestingDepthAndFilterChainLimits",
   "testdata/conformance/reader_pages.json#page-filters-unfiltered-streams",
 ]
 
@@ -230,6 +231,7 @@ upstream = "PdfStream /DecodeParms /Predictor (TIFF 2 and PNG 10-15; free FPDI r
 status = "diverged"
 reason = "Free setasign/fpdi v2.6.12 throws IMPLEMENTED_IN_FPDI_PDF_PARSER when /Predictor > 1; this port decodes TIFF Predictor 2 and PNG Predictors 10-15 natively."
 tests = [
+  "security_test.go::TestSecurityStreamPassedThroughKeepsItsDecodeParms",
   "filters_test.go::TestApplyPredictorPNGAndTIFF",
   "core_test.go::TestPDF15XrefStreamAndObjStmImport",
 ]
@@ -310,6 +312,7 @@ id = "reader.external_links"
 upstream = "Page::getExternalLinks() (URI link annotations, normalized Rect and QuadPoints, flattened dicts)"
 status = "covered"
 tests = [
+  "security_test.go::TestSecurityLinkURIIsWrittenAsTheDocumentHoldsIt",
   "conformance_test.go::TestConformanceReaderPages/page-external-links-normal-and-rotated",
   "testdata/conformance/reader_pages.json#page-external-links-normal-and-rotated",
 ]

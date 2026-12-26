@@ -282,11 +282,12 @@ func findStartXref(p *Parser) (int, error) {
 	if !ok {
 		return invalidDataErr()
 	}
-	position, found, err := xrefPosition(val, len(data))
+	// PHP compares the startxref value unsafely with `false`: 0 ends the chain at once, so the
+	// position is returned as it is, also where the value names byte 0 or none.
+	position, _, err := xrefPosition(val, len(data))
 	if err != nil {
 		return invalidDataErr()
 	}
-	// PHP compares the startxref value unsafely with `false`: 0 ends the chain at once.
 	return position, nil
 }
 

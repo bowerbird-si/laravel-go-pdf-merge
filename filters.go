@@ -457,11 +457,11 @@ func ApplyPredictor(data []byte, predictor, colors, bitsPerComponent, columns in
 				curRow[i] = byte(uint16(curRow[i]) + uint16(curRow[i-bpp]))
 			}
 		case 2: // Up
-			for i := 0; i < avail; i++ {
+			for i := range avail {
 				curRow[i] = byte(uint16(curRow[i]) + uint16(prevRow[i]))
 			}
 		case 3: // Average
-			for i := 0; i < avail; i++ {
+			for i := range avail {
 				var left uint16
 				if i >= bpp {
 					left = uint16(curRow[i-bpp])
@@ -470,7 +470,7 @@ func ApplyPredictor(data []byte, predictor, colors, bitsPerComponent, columns in
 				curRow[i] = byte(uint16(curRow[i]) + (left+up)/2)
 			}
 		case 4: // Paeth
-			for i := 0; i < avail; i++ {
+			for i := range avail {
 				var a, c int
 				if i >= bpp {
 					a = int(curRow[i-bpp])

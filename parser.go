@@ -746,7 +746,7 @@ func phpNumberPrefix(text string) (float64, bool) {
 	}
 	text = text[start:]
 	end := len(text)
-	for i := 0; i < len(text); i++ {
+	for i := range text {
 		if !isNumberByte(text[i]) {
 			end = i
 			break

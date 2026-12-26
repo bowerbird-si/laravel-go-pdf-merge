@@ -1,5 +1,5 @@
 tagline = "Go port of setasign/fpdi and webklex/laravel-pdfmerger: parse PDFs, import page templates, and merge documents."
-lead = "Stdlib-only Go PDF parser, FPDI page template importer, minimal FPDF writer, and webklex/laravel-pdfmerger API with PDF 1.5 xref and object streams, Flate/LZW/ASCII85/ASCIIHex filters, PNG/TIFF predictors, bounded untrusted-PDF security limits, and a Laravel for Go v0.3.0 adapter."
+lead = "Stdlib-only Go PDF parser, FPDI page template importer, minimal FPDF writer, and webklex/laravel-pdfmerger API with PDF 1.5 xref and object streams, Flate/LZW/ASCII85/ASCIIHex filters, PNG/TIFF predictors, bounded untrusted-PDF security limits, and a Laravel for Go v0.5.0 adapter."
 install = "go get github.com/bowerbird-si/laravel-go-pdf-merge"
 
 [[feature]]
@@ -23,7 +23,7 @@ title = "Bounded untrusted-PDF security"
 text = "Enforce cycle detection on xref, object, and page graphs, per-stream and per-document decompression caps, nesting limits, and object/output ceilings."
 
 [[feature]]
-title = "Laravel for Go v0.3.0 adapter"
+title = "Laravel for Go v0.5.0 adapter"
 text = "Register shared defaults with laravelpdfmerge.New, accept multipart uploads safely, save to storage disks, and return inline or attachment PDF responses."
 
 [[example]]

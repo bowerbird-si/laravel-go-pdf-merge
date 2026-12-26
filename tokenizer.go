@@ -19,10 +19,6 @@ func newByteReader(data []byte) *byteReader {
 	return &byteReader{data: data}
 }
 
-func (r *byteReader) offset() int {
-	return r.pos
-}
-
 func (r *byteReader) seek(pos int) {
 	if pos < 0 {
 		pos = 0
