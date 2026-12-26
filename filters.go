@@ -104,114 +104,131 @@ func decodeLZWWithEarlyChange(data []byte, earlyChange bool, maxBytes int64) ([]
 		return nil, fmt.Errorf("%w: unsupported LZW flavour", ErrFilterDecode)
 	}
 
+	// The dictionary as PHP's Lzw keeps it, without a buffer per entry: an entry above the first
+	// 258 is the entry `prefix` followed by the byte `suffix`, and `first` is its first byte.
 	const (
 		clearCode    = 256
-		eodCode      = 257
+		endCode      = 257
+		firstFree    = 258
 		maxTableSize = 4096
 	)
-
-	table := make([][]byte, 258, maxTableSize)
-	resetTable := func() {
-		table = table[:258]
-		for i := 0; i < 256; i++ {
-			table[i] = []byte{byte(i)}
-		}
-		table[256] = nil
-		table[257] = nil
+	var prefix [maxTableSize]uint16
+	var suffix, first [maxTableSize]byte
+	for i := range 256 {
+		suffix[i], first[i] = byte(i), byte(i)
 	}
-	resetTable()
+	tableLen := firstFree
+	earlyOffset := 0
+	if earlyChange {
+		earlyOffset = 1
+	}
 
-	bitWidth := 9
+	bitsToGet := uint32(9)
 	bytePos := 0
-	bitBuf := uint32(0)
-	bitCount := 0
-
-	nextCode := func() (int, bool) {
-		for bitCount < bitWidth {
-			if bytePos >= len(data) {
-				return eodCode, false
-			}
-			bitBuf = (bitBuf << 8) | uint32(data[bytePos])
-			bytePos++
-			bitCount += 8
-		}
-		shift := bitCount - bitWidth
-		mask := uint32((1 << bitWidth) - 1)
-		code := int((bitBuf >> shift) & mask)
-		bitCount -= bitWidth
-		return code, true
-	}
-
-	adjustWidth := func() {
-		nextIdx := len(table)
-		if earlyChange {
-			nextIdx++
-		}
-		switch nextIdx {
-		case 512:
-			bitWidth = 10
-		case 1024:
-			bitWidth = 11
-		case 2048:
-			bitWidth = 12
-		}
-	}
-
-	var out []byte
+	nextData := uint32(0)
+	nextBits := uint32(0)
 	prevCode := -1
+	out := []byte{}
+	var entry [maxTableSize]byte
+	// writeEntry writes the entry of code, with one more byte behind it when asked for, into entry
+	// from its end, and says where the entry starts.
+	writeEntry := func(code int, extra byte, withExtra bool) int {
+		n := len(entry)
+		if withExtra {
+			n--
+			entry[n] = extra
+		}
+		c := code
+		for ; c >= firstFree; c = int(prefix[c]) {
+			n--
+			entry[n] = suffix[c]
+		}
+		n--
+		entry[n] = suffix[c]
+		return n
+	}
+	// addEntry puts the entry `prevCode` followed by `lead` into the dictionary and says whether
+	// it went in.
+	addEntry := func(lead byte) bool {
+		if tableLen == maxTableSize {
+			return false
+		}
+		prefix[tableLen], suffix[tableLen] = uint16(prevCode), lead
+		first[tableLen] = first[prevCode]
+		tableLen++
+		switch tableLen {
+		case 512 - earlyOffset:
+			bitsToGet = 10
+		case 1024 - earlyOffset:
+			bitsToGet = 11
+		case 2048 - earlyOffset:
+			bitsToGet = 12
+		}
+		return true
+	}
 
 	for {
-		code, ok := nextCode()
-		if !ok || code == eodCode {
+		code, ok := nextLZWCode(data, &bytePos, &nextData, &nextBits, bitsToGet)
+		if !ok || code == endCode {
 			break
 		}
 		if code == clearCode {
-			resetTable()
-			bitWidth = 9
-			prevCode = clearCode
+			// A clear code drops every entry above the first 258.
+			tableLen = firstFree
+			bitsToGet = 9
+			prevCode = -1
 			continue
 		}
 
-		var entry []byte
-		if prevCode == -1 || prevCode == clearCode {
-			if code < 0 || code >= len(table) || table[code] == nil {
+		var start int
+		switch {
+		case prevCode < 0:
+			if code >= tableLen {
 				return nil, fmt.Errorf("%w: invalid initial LZW code %d", ErrFilterDecode, code)
 			}
-			entry = table[code]
-		} else if code < len(table) && table[code] != nil {
-			entry = table[code]
-			if len(table) < maxTableSize {
-				prev := table[prevCode]
-				combined := make([]byte, len(prev)+1)
-				copy(combined, prev)
-				combined[len(prev)] = entry[0]
-				table = append(table, combined)
-				adjustWidth()
-			}
-		} else if code == len(table) && prevCode >= 0 && prevCode < len(table) && table[prevCode] != nil {
-			prev := table[prevCode]
-			entry = make([]byte, len(prev)+1)
-			copy(entry, prev)
-			entry[len(prev)] = prev[0]
-			if len(table) < maxTableSize {
-				table = append(table, entry)
-				adjustWidth()
-			}
-		} else {
-			return nil, fmt.Errorf("%w: invalid LZW code %d (table size %d)", ErrFilterDecode, code, len(table))
+			start = writeEntry(code, 0, false)
+		case code < tableLen:
+			addEntry(first[code])
+			start = writeEntry(code, 0, false)
+		case code == tableLen:
+			// The entry the decoder gives this code next: the previous entry and its first byte.
+			start = writeEntry(prevCode, first[prevCode], true)
+			addEntry(first[prevCode])
+		default:
+			return nil, fmt.Errorf("%w: out-of-range LZW code %d (table size %d)", ErrFilterDecode, code, tableLen)
 		}
 
-		if int64(len(out))+int64(len(entry)) > maxBytes {
+		if int64(len(out))+int64(len(entry)-start) > maxBytes {
 			return nil, fmt.Errorf("%w: LZW stream exceeded %d bytes", ErrDecompressedSizeExceeded, maxBytes)
 		}
-		out = append(out, entry...)
+		out = append(out, entry[start:]...)
 		prevCode = code
 	}
-
-	if out == nil {
-		return []byte{}, nil
-	}
 	return out, nil
+}
+
+// nextLZWCode reads the next code as PHP does: two bytes at a time, and a byte missing at the very
+// end reads as zero.
+func nextLZWCode(data []byte, bytePos *int, nextData, nextBits *uint32, bitsToGet uint32) (int, bool) {
+	if *bytePos >= len(data) {
+		return 0, false
+	}
+	*nextData = (*nextData << 8) | uint32(data[*bytePos])
+	*bytePos++
+	*nextBits += 8
+	if *nextBits < bitsToGet {
+		next := byte(0)
+		if *bytePos < len(data) {
+			next = data[*bytePos]
+		}
+		*bytePos++
+		*nextData = (*nextData << 8) | uint32(next)
+		*nextBits += 8
+	}
+	code := (*nextData >> (*nextBits - bitsToGet)) & ((1 << bitsToGet) - 1)
+	*nextBits -= bitsToGet
+	*nextData &= (1 << *nextBits) - 1
+	return int(code), true
 }
 
 // DecodeASCII85 decodes a PDF ASCII85Decode stream with a strict maximum output size.

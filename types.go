@@ -1,6 +1,7 @@
 package pdfmerge
 
 import (
+	"bytes"
 	"encoding/hex"
 	"fmt"
 	"math"
@@ -560,20 +561,19 @@ func fromHexDigit(b byte) (byte, bool) {
 	}
 }
 
-// formatPDFReal formats a float64 the way FPDI's writePdfType formats real numbers (up to 5 decimals, trimmed).
-func formatPDFReal(f float64) string {
-	if math.IsNaN(f) || math.IsInf(f, 0) {
-		return "0"
+// appendPDFReal formats a float64 the way FPDI's writePdfType formats real numbers (up to 5 decimals,
+// trimmed), written at the end of dst.
+func appendPDFReal(dst []byte, f float64) []byte {
+	if math.IsNaN(f) || math.IsInf(f, 0) || f == 0 {
+		return append(dst, '0')
 	}
-	if f == 0 {
-		return "0"
-	}
-	s := strconv.FormatFloat(f, 'f', 5, 64)
-	s = strings.TrimRight(s, "0")
-	s = strings.TrimRight(s, ".")
+	var scratch [64]byte
+	s := strconv.AppendFloat(scratch[:0], f, 'f', 5, 64)
+	s = bytes.TrimRight(s, "0")
+	s = bytes.TrimRight(s, ".")
 	// A negative value so small that it rounds to nothing keeps its sign (`-0`).
-	if s == "" {
-		return "0"
+	if len(s) == 0 {
+		return append(dst, '0')
 	}
-	return s
+	return append(dst, s...)
 }

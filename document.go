@@ -12,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
 )
@@ -302,11 +303,13 @@ type Document struct {
 	limits Limits
 
 	// FPDF state (0=initial, 1=between pages, 2=in page, 3=closed)
-	state    int
-	page     int
-	n        int
-	offsets  map[int]int
-	buf      bytes.Buffer
+	state   int
+	page    int
+	n       int
+	offsets map[int]int
+	buf     bytes.Buffer
+	// numBuf holds a number while it is written.
+	numBuf   [32]byte
 	pages    []*pageRecord
 	compress bool
 	k        float64
@@ -1592,6 +1595,14 @@ func (d *Document) putBytes(b []byte) {
 	d.buf.Write(b)
 }
 
+func (d *Document) putByte(b byte) {
+	d.checkOutputLimit(1)
+	if d.writeErr != nil {
+		return
+	}
+	d.buf.WriteByte(b)
+}
+
 func (d *Document) putLine(s string) {
 	d.checkOutputLimit(len(s) + 1)
 	if d.writeErr != nil {
@@ -1887,15 +1898,23 @@ func (d *Document) writePDFValue(v Value, depth int) error {
 	}
 	switch val := v.(type) {
 	case Integer:
-		d.putRaw(strconv.FormatInt(val.Value, 10) + " ")
+		d.putBytes(strconv.AppendInt(d.numBuf[:0], val.Value, 10))
+		d.putByte(' ')
 	case Real:
-		d.putRaw(formatPDFReal(val.Value) + " ")
+		d.putBytes(appendPDFReal(d.numBuf[:0], val.Value))
+		d.putByte(' ')
 	case Name:
-		d.putRaw("/" + val.Value + " ")
+		d.putByte('/')
+		d.putRaw(val.Value)
+		d.putByte(' ')
 	case String:
-		d.putRaw("(" + val.Value + ")")
+		d.putByte('(')
+		d.putRaw(val.Value)
+		d.putByte(')')
 	case HexString:
-		d.putRaw("<" + val.Value + ">")
+		d.putByte('<')
+		d.putRaw(val.Value)
+		d.putByte('>')
 	case Boolean:
 		if val.Value {
 			d.putRaw("true ")
@@ -1917,7 +1936,9 @@ func (d *Document) writePDFValue(v Value, depth int) error {
 	case *Dictionary:
 		d.putRaw("<<")
 		for _, entry := range val.Entries {
-			d.putRaw("/" + entry.Key + " ")
+			d.putByte('/')
+			d.putRaw(entry.Key)
+			d.putByte(' ')
 			if err := d.writePDFValue(entry.Value, depth+1); err != nil {
 				return err
 			}
@@ -1949,7 +1970,8 @@ func (d *Document) writePDFValue(v Value, depth int) error {
 			d.objectMap[d.currentReaderID][val.ObjectNumber] = mapped
 			d.objectsToCopy[d.currentReaderID] = append(d.objectsToCopy[d.currentReaderID], val.ObjectNumber)
 		}
-		d.putRaw(fmt.Sprintf("%d 0 R ", mapped))
+		d.putBytes(strconv.AppendInt(d.numBuf[:0], int64(mapped), 10))
+		d.putRaw(" 0 R ")
 	case *IndirectObject:
 		// An `N G obj` head around a value is no value of its own.
 		return d.writePDFValue(val.Value, depth+1)
@@ -2048,14 +2070,31 @@ func fpdfTextString(s string) string {
 	return "(" + fpdfEscape(string(buf)) + ")"
 }
 
+// zlibWriters lends zlib writers out: a new one allocates its compression tables afresh, which costs
+// more than compressing the content of one page.
+var zlibWriters = sync.Pool{New: func() any {
+	writer, _ := zlib.NewWriterLevel(io.Discard, zlib.DefaultCompression)
+	return writer
+}}
+
 func zlibCompress(data []byte) ([]byte, error) {
 	var buf bytes.Buffer
-	zw := zlib.NewWriter(&buf)
-	if _, err := zw.Write(data); err != nil {
-		_ = zw.Close()
-		return nil, err
+	writer, _ := zlibWriters.Get().(*zlib.Writer)
+	if writer == nil {
+		writer = zlib.NewWriter(io.Discard)
 	}
-	if err := zw.Close(); err != nil {
+	writer.Reset(&buf)
+	_, err := writer.Write(data)
+	if err == nil {
+		err = writer.Close()
+	}
+	if err == nil {
+		zlibWriters.Put(writer)
+	} else {
+		// A writer that failed is not lent out again.
+		_ = writer.Close()
+	}
+	if err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
