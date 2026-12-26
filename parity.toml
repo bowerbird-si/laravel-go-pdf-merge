@@ -18,7 +18,7 @@ path = "testdata/conformance"
 
 [parity]
 level = "full"
-verified = 2026-12-16
+verified = 2026-12-26
 
 # ---------------------------------------------------------------------------
 # PDF Parser & Value Types (setasign/fpdi PdfParser)

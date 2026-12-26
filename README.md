@@ -99,7 +99,7 @@ Follows [setasign/fpdi](https://github.com/Setasign/FPDI) 2.6.12 (commit `f4d38c
 
 | Parity level | Abilities | Covered | Diverged | Planned | PHP fixtures | Last verified |
 | --- | --- | --- | --- | --- | --- | --- |
-| full | 40 | 35 | 5 | 0 | 69 | 2026-12-16 |
+| full | 40 | 35 | 5 | 0 | 69 | 2026-12-26 |
 
 Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/laravel-go-pdf-merge/blob/main/parity.toml), with the tests that cover it or the reason it differs.
 <!-- /kit:parity -->
