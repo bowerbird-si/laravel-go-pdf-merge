@@ -21,46 +21,55 @@ func DecodeFlate(data []byte, maxBytes int64) ([]byte, error) {
 		return []byte{}, nil
 	}
 
-	// Primary path: standard zlib stream (RFC 1950).
+	// 1. A zlib stream (RFC 1950), read to its end: a truncated or damaged one fails.
 	if zr, err := zlib.NewReader(bytes.NewReader(data)); err == nil {
 		out, readErr := readBounded(zr, maxBytes)
-		closeErr := zr.Close()
-		if readErr == nil && closeErr == nil {
+		_ = zr.Close()
+		if readErr == nil {
 			return out, nil
 		}
 		if errors.Is(readErr, ErrDecompressedSizeExceeded) {
 			return nil, readErr
 		}
-		// Some real-world PDFs have a corrupt or missing Adler-32 trailer checksum;
-		// if we got valid decompressed bytes before checksum mismatch on close, fall through
-		// to raw deflate check.
 	}
 
-	// Fallback 1: strip 2-byte zlib header and inflate raw deflate stream (matching FPDI's gzinflate(substr($data, 2))).
+	// 2. FPDI puts a gzip header in front of the data. Its last two bytes are the zlib header
+	// of the data, so what follows is read as a deflate stream, and whatever was decoded before
+	// an error is kept: a stream without its checksum yields its content this way.
 	if len(data) > 2 {
-		fr := flate.NewReader(bytes.NewReader(data[2:]))
-		out, readErr := readBounded(fr, maxBytes)
-		_ = fr.Close()
+		out, readErr := readPartial(flate.NewReader(bytes.NewReader(data[2:])), maxBytes)
 		if errors.Is(readErr, ErrDecompressedSizeExceeded) {
 			return nil, readErr
 		}
 		if readErr == nil && len(out) > 0 {
 			return out, nil
 		}
+
+		// 3. The same deflate stream, this time complete (FPDI's gzinflate()).
+		fr := flate.NewReader(bytes.NewReader(data[2:]))
+		out, readErr = readBounded(fr, maxBytes)
+		_ = fr.Close()
+		if readErr == nil {
+			return out, nil
+		}
+		if errors.Is(readErr, ErrDecompressedSizeExceeded) {
+			return nil, readErr
+		}
 	}
 
-	// Fallback 2: raw deflate stream without zlib header.
-	fr := flate.NewReader(bytes.NewReader(data))
-	out, readErr := readBounded(fr, maxBytes)
-	_ = fr.Close()
-	if errors.Is(readErr, ErrDecompressedSizeExceeded) {
-		return nil, readErr
-	}
-	if readErr == nil && len(out) > 0 {
-		return out, nil
-	}
+	return nil, fmt.Errorf("%w: error while decompressing FlateDecode stream", ErrFilterDecode)
+}
 
-	return nil, fmt.Errorf("%w: FlateDecode decompression failed", ErrFilterDecode)
+// readPartial reads what the decoder gives before it fails or runs out of input; only the size
+// limit is an error.
+func readPartial(r io.Reader, maxBytes int64) ([]byte, error) {
+	var buf bytes.Buffer
+	limited := io.LimitReader(r, maxBytes+1)
+	_, _ = buf.ReadFrom(limited)
+	if int64(buf.Len()) > maxBytes {
+		return nil, fmt.Errorf("%w: exceeded %d bytes", ErrDecompressedSizeExceeded, maxBytes)
+	}
+	return buf.Bytes(), nil
 }
 
 func readBounded(r io.Reader, maxBytes int64) ([]byte, error) {
@@ -502,64 +511,44 @@ func absInt(x int) int {
 	return x
 }
 
-func decodeStream(raw []byte, dict *Dictionary, p *Parser, limits Limits, totalBudget *int64) ([]byte, error) {
-	if dict == nil {
-		return raw, nil
-	}
-
-	resolveVal := func(v Value) (Value, error) {
-		if p == nil {
-			return v, nil
-		}
-		return p.Resolve(v)
-	}
-
-	filterVal, err := resolveVal(dict.Get("Filter"))
-	if err != nil {
-		return nil, err
-	}
-	var filters []Name
-	switch f := filterVal.(type) {
+// decodeStreamFilters applies every filter declared in dict (/Filter and /DecodeParms) to raw
+// (PdfStream::getUnfilteredStream in PHP).
+//
+// As in PHP, an indirect reference is neither resolved for /Filter nor for /DecodeParms: such an
+// entry is skipped. Charges what the filters produce to decodedBytes, the count a parser keeps of
+// everything it decoded in one document against Limits.MaxTotalDecompressedBytes.
+func decodeStreamFilters(raw []byte, dict *Dictionary, limits Limits, decodedBytes *int64) ([]byte, error) {
+	// The filters by position: FPDI skips an entry that is no name, but counts it when it pairs
+	// the filters with their /DecodeParms.
+	var filters []*Name
+	switch f := dict.Get("Filter").(type) {
 	case Null:
-		return raw, nil
+		return bytes.Clone(raw), nil
 	case Name:
-		filters = []Name{f}
+		filters = []*Name{&f}
 	case *Array:
-		if len(f.Items) > limits.MaxFilterChainLength {
-			return nil, fmt.Errorf("%w: %d filters (limit %d)", ErrFilterChainExceeded, len(f.Items), limits.MaxFilterChainLength)
-		}
 		for _, item := range f.Items {
-			rv, rerr := resolveVal(item)
-			if rerr != nil {
-				return nil, rerr
-			}
-			if name, ok := rv.(Name); ok {
-				filters = append(filters, name)
+			if name, isName := item.(Name); isName {
+				n := name
+				filters = append(filters, &n)
+			} else {
+				filters = append(filters, nil)
 			}
 		}
 	default:
-		return raw, nil
+		return bytes.Clone(raw), nil
 	}
-
 	if len(filters) == 0 {
-		return raw, nil
+		return bytes.Clone(raw), nil
 	}
 
 	var decodeParms []*Dictionary
-	dpVal, err := resolveVal(dict.Get("DecodeParms"))
-	if err != nil {
-		return nil, err
-	}
-	switch dp := dpVal.(type) {
+	switch dp := dict.Get("DecodeParms").(type) {
 	case *Dictionary:
 		decodeParms = []*Dictionary{dp}
 	case *Array:
 		for _, item := range dp.Items {
-			rv, rerr := resolveVal(item)
-			if rerr != nil {
-				return nil, rerr
-			}
-			if d, ok := rv.(*Dictionary); ok {
+			if d, isDict := item.(*Dictionary); isDict {
 				decodeParms = append(decodeParms, d)
 			} else {
 				decodeParms = append(decodeParms, nil)
@@ -567,126 +556,120 @@ func decodeStream(raw []byte, dict *Dictionary, p *Parser, limits Limits, totalB
 		}
 	}
 
+	// The first filter reads raw; each later one the output of the one before.
 	current := raw
+	decodedSomething := false
 	for idx, filter := range filters {
-		var dp *Dictionary
+		if filter == nil {
+			continue
+		}
+		var parm *Dictionary
 		if idx < len(decodeParms) {
-			dp = decodeParms[idx]
+			parm = decodeParms[idx]
 		}
-
-		maxAllowed := limits.MaxDecompressedBytes
-		if totalBudget != nil {
-			remaining := limits.MaxTotalDecompressedBytes - *totalBudget
-			if remaining < 0 {
-				return nil, fmt.Errorf("%w: document total decompressed byte limit (%d) exceeded", ErrDecompressedSizeExceeded, limits.MaxTotalDecompressedBytes)
-			}
-			if remaining < maxAllowed {
-				maxAllowed = remaining
-			}
-		}
-
-		name := filter.Unescape()
-		switch name {
+		maxBytes := int64(limits.MaxDecompressedBytes)
+		next := current
+		produced := false
+		switch name := filter.Value; name {
 		case "FlateDecode", "Fl":
-			decoded, derr := DecodeFlate(current, maxAllowed)
-			if derr != nil {
-				return nil, derr
+			decoded, err := DecodeFlate(current, maxBytes)
+			if err != nil {
+				return nil, err
 			}
-			decoded, derr = applyDecodeParmsPredictor(decoded, dp, p, maxAllowed)
-			if derr != nil {
-				return nil, derr
+			decoded, err = applyDecodeParms(decoded, parm, maxBytes)
+			if err != nil {
+				return nil, err
 			}
-			current = decoded
+			next, produced = decoded, true
 
 		case "LZWDecode", "LZW":
 			earlyChange := true
-			if dp != nil {
-				if ecVal, ok := dp.Lookup("EarlyChange"); ok {
-					if rv, rerr := resolveVal(ecVal); rerr == nil {
-						if n, ok := NumericInt(rv); ok && n == 0 {
-							earlyChange = false
-						}
+			if parm != nil {
+				if v, has := parm.Lookup("EarlyChange"); has {
+					if n, okNum := asI64(v); okNum && n == 0 {
+						earlyChange = false
 					}
 				}
 			}
-			decoded, derr := decodeLZWWithEarlyChange(current, earlyChange, maxAllowed)
-			if derr != nil {
-				return nil, derr
+			decoded, err := decodeLZWWithEarlyChange(current, earlyChange, maxBytes)
+			if err != nil {
+				return nil, err
 			}
-			decoded, derr = applyDecodeParmsPredictor(decoded, dp, p, maxAllowed)
-			if derr != nil {
-				return nil, derr
+			decoded, err = applyDecodeParms(decoded, parm, maxBytes)
+			if err != nil {
+				return nil, err
 			}
-			current = decoded
+			next, produced = decoded, true
 
 		case "ASCII85Decode", "A85":
-			decoded, derr := DecodeASCII85(current, maxAllowed)
-			if derr != nil {
-				return nil, derr
+			decoded, err := DecodeASCII85(current, maxBytes)
+			if err != nil {
+				return nil, err
 			}
-			current = decoded
+			next, produced = decoded, true
 
 		case "ASCIIHexDecode", "AHx":
-			decoded, derr := DecodeASCIIHex(current, maxAllowed)
-			if derr != nil {
-				return nil, derr
+			decoded, err := DecodeASCIIHex(current, maxBytes)
+			if err != nil {
+				return nil, err
 			}
-			current = decoded
+			next, produced = decoded, true
 
 		case "Crypt":
-			if dp != nil {
-				if nameVal, ok := dp.Lookup("Name"); ok {
-					rv, rerr := resolveVal(nameVal)
-					if rerr != nil {
-						return nil, rerr
-					}
-					if n, ok := rv.(Name); ok && n.Unescape() != "Identity" {
-						return nil, fmt.Errorf("%w: Crypt filter %q", ErrUnsupportedFilter, n.Unescape())
+			// As FPDI 2.6.12 handles it: the data is left as it is unless the filter is
+			// "Identity", which it reports as unsupported.
+			if parm != nil {
+				if v, has := parm.Lookup("Name"); has {
+					if name, isName := v.(Name); isName && name.Value == "Identity" {
+						return nil, fmt.Errorf("%w: Crypt filter \"Identity\" is not implemented", ErrUnsupportedFilter)
 					}
 				}
 			}
-			// Identity Crypt filter is a no-op.
 
 		default:
-			return nil, fmt.Errorf("%w: %q", ErrUnsupportedFilter, name)
+			return nil, fmt.Errorf("%w: %s", ErrUnsupportedFilter, name)
 		}
-
-		if totalBudget != nil {
-			*totalBudget += int64(len(current))
-			if *totalBudget > limits.MaxTotalDecompressedBytes {
-				return nil, fmt.Errorf("%w: document total decompressed byte limit (%d) exceeded", ErrDecompressedSizeExceeded, limits.MaxTotalDecompressedBytes)
+		if produced {
+			*decodedBytes += int64(len(next))
+			if *decodedBytes > limits.MaxTotalDecompressedBytes {
+				return nil, fmt.Errorf("%w: decoded streams of this document exceed %d bytes in total", ErrDecompressedSizeExceeded, limits.MaxTotalDecompressedBytes)
 			}
+			current = next
+			decodedSomething = true
 		}
 	}
-
+	if !decodedSomething {
+		return bytes.Clone(raw), nil
+	}
 	return current, nil
 }
 
-func applyDecodeParmsPredictor(data []byte, dp *Dictionary, p *Parser, maxBytes int64) ([]byte, error) {
-	if dp == nil {
+// applyDecodeParms reverses the /Predictor of one /DecodeParms dictionary; the data is returned as
+// it is when there is none.
+func applyDecodeParms(data []byte, parm *Dictionary, maxBytes int64) ([]byte, error) {
+	if parm == nil {
 		return data, nil
 	}
-	getInt := func(key string, def int) int {
-		v, ok := dp.Lookup(key)
-		if !ok {
-			return def
-		}
-		if p != nil {
-			if rv, err := p.Resolve(v); err == nil {
-				v = rv
+	intEntry := func(key string, fallback int64) int64 {
+		if v, has := parm.Lookup(key); has {
+			if n, ok := asI64(v); ok {
+				return n
 			}
 		}
-		if n, ok := NumericInt(v); ok {
-			return int(n)
-		}
-		return def
+		return fallback
 	}
-	predictor := getInt("Predictor", 1)
-	if predictor == 1 {
+	predictor := intEntry("Predictor", 1)
+	if predictor <= 1 {
 		return data, nil
 	}
-	colors := getInt("Colors", 1)
-	bpc := getInt("BitsPerComponent", 8)
-	columns := getInt("Columns", 1)
-	return ApplyPredictor(data, predictor, colors, bpc, columns, maxBytes)
+	colors := intEntry("Colors", 1)
+	bitsPerComponent := intEntry("BitsPerComponent", 8)
+	columns := intEntry("Columns", 1)
+	if colors <= 0 || bitsPerComponent <= 0 || columns <= 0 {
+		return nil, fmt.Errorf("%w: negative or zero DecodeParms values", ErrFilterDecode)
+	}
+	if colors > int64(maxInt) || bitsPerComponent > int64(maxInt) || columns > int64(maxInt) {
+		return nil, fmt.Errorf("%w: invalid predictor parameters (colors=%d columns=%d)", ErrFilterDecode, colors, columns)
+	}
+	return ApplyPredictor(data, int(predictor), int(colors), int(bitsPerComponent), int(columns), maxBytes)
 }

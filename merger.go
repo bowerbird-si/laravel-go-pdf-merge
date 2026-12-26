@@ -28,6 +28,11 @@ func Pages(numbers ...int) PageSelection {
 	return PageSelection{pages: cp}
 }
 
+// maxSelectedPages is the number of pages one parsed page selection may name, ranges counted one
+// page at a time. FPDI has no such limit; it keeps a selection from turning a short string into a
+// list of any size.
+const maxSelectedPages = 100_000
+
 // ParsePageRange parses "all" (case-insensitive) or a comma-separated list of 1-based page
 // numbers and inclusive ranges such as "1, 3, 6, 12-16".
 func ParsePageRange(spec string) (PageSelection, error) {
@@ -38,9 +43,17 @@ func ParsePageRange(spec string) (PageSelection, error) {
 	if strings.EqualFold(trimmed, "all") {
 		return AllPages(), nil
 	}
-	parts := strings.Split(trimmed, ",")
+	// The pages named so far are counted before any list is made for them.
+	named := 0
+	charge := func(more int) error {
+		named += more
+		if named > maxSelectedPages {
+			return fmt.Errorf("%w: page selection %q names more than %d pages", ErrObjectCountExceeded, spec, maxSelectedPages)
+		}
+		return nil
+	}
 	var out []int
-	for _, part := range parts {
+	for _, part := range strings.Split(trimmed, ",") {
 		token := strings.TrimSpace(part)
 		if token == "" {
 			return PageSelection{}, fmt.Errorf("%w: empty range item in %q", ErrInvalidPages, spec)
@@ -53,8 +66,8 @@ func ParsePageRange(spec string) (PageSelection, error) {
 			if err1 != nil || err2 != nil || start < 1 || end < start {
 				return PageSelection{}, fmt.Errorf("%w: invalid page range %q", ErrInvalidPages, token)
 			}
-			if end-start+1 > DefaultLimits().MaxPageCount {
-				return PageSelection{}, fmt.Errorf("%w: page range %q exceeds maximum page count", ErrInvalidPages, token)
+			if err := charge(end - start + 1); err != nil {
+				return PageSelection{}, err
 			}
 			for p := start; p <= end; p++ {
 				out = append(out, p)
@@ -63,6 +76,9 @@ func ParsePageRange(spec string) (PageSelection, error) {
 			p, err := strconv.Atoi(token)
 			if err != nil || p < 1 {
 				return PageSelection{}, fmt.Errorf("%w: invalid page number %q", ErrInvalidPages, token)
+			}
+			if err := charge(1); err != nil {
+				return PageSelection{}, err
 			}
 			out = append(out, p)
 		}
@@ -308,19 +324,15 @@ func (m *Merger) doMerge(defaultOrientation Orientation, duplexSafe bool) error 
 			return err
 		}
 
-		var pageList []int
-		if file.pages.all {
-			pageList = make([]int, count)
-			for i := 1; i <= count; i++ {
-				pageList[i-1] = i
-			}
-		} else {
-			pageList = file.pages.pages
-		}
-
+		// PHP merges `for ($i = 1; $i <= $count; $i++)`: a declared count beyond the pages that
+		// exist ends the merge at the first page that is missing, and no list of that many page
+		// numbers is made.
 		var lastSize TemplateSize
 		hasPage := false
-		for _, pageNum := range pageList {
+		mergePage := func(pageNum int) error {
+			if pageNum < 1 || pageNum > count {
+				return fmt.Errorf("%w: page number \"%d\" out of available page range (1 - %d) in '%s'", ErrPageOutOfRange, pageNum, count, file.name)
+			}
 			tpl, err := m.doc.ImportPage(pageNum)
 			if err != nil {
 				return err
@@ -339,8 +351,21 @@ func (m *Merger) doMerge(defaultOrientation Orientation, duplexSafe bool) error 
 			if _, err := m.doc.UseTemplate(tpl); err != nil {
 				return err
 			}
-			lastSize = size
-			hasPage = true
+			lastSize, hasPage = size, true
+			return nil
+		}
+		if file.pages.all {
+			for pageNum := 1; pageNum <= count; pageNum++ {
+				if err := mergePage(pageNum); err != nil {
+					return err
+				}
+			}
+		} else {
+			for _, pageNum := range file.pages.pages {
+				if err := mergePage(pageNum); err != nil {
+					return err
+				}
+			}
 		}
 
 		if duplexSafe && hasPage && m.doc.PageCount()%2 != 0 {

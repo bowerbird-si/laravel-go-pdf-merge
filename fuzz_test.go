@@ -18,11 +18,7 @@ func FuzzParseAndImport(f *testing.F) {
 		MaxNestedObjectDepth:      16,
 		MaxNestedObjectCount:      1000,
 		MaxObjectCount:            1000,
-		MaxXrefChainDepth:         8,
-		MaxIndirectRefDepth:       16,
-		MaxPageTreeDepth:          16,
 		MaxPageCount:              16,
-		MaxFilterChainLength:      4,
 		MaxObjectStreamObjects:    128,
 		MaxOutputBytes:            512 * 1024,
 	}

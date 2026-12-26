@@ -52,9 +52,6 @@ func (c Config) Clone() Config {
 
 // Validate checks that every field of c is valid.
 func (c Config) Validate() error {
-	if err := c.Limits.Validate(); err != nil {
-		return err
-	}
 	if _, err := pdfmerge.NewDocument(c.coreOptions(nil)...); err != nil {
 		return err
 	}

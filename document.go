@@ -5,6 +5,7 @@ import (
 	"compress/zlib"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -351,6 +352,8 @@ type Document struct {
 	objectsToCopy   map[string][]int
 	copiedCount     int
 	writeErr        error
+	// Bytes held for the output so far: imported page streams and template buffers.
+	heldBytes int
 }
 
 // NewDocument creates a new FPDI/FPDF [Document] with default settings (Portrait, mm, A4, compression enabled).
@@ -567,9 +570,16 @@ func (d *Document) WriteRaw(operators string) error {
 
 func (d *Document) out(s string) error {
 	if d.currentTemplateID != "" {
+		// Pages that share one content stream get a copy of it each: what is held for the
+		// output is counted before it is written, as for an imported page.
+		added := len(s) + 1
+		if saturatingAdd(d.heldBytes, added) > int(d.limits.MaxOutputBytes) {
+			return d.heldTooMuch()
+		}
 		tpl := d.templates[d.currentTemplateID]
 		tpl.buffer.WriteString(s)
 		tpl.buffer.WriteByte('\n')
+		d.heldBytes += added
 		return nil
 	}
 	switch d.state {
@@ -1113,6 +1123,12 @@ func (d *Document) ImportPage(pageNumber int, opts ...ImportOption) (TemplateID,
 	if err != nil {
 		return "", err
 	}
+	// Pages that share one content stream get a copy of it each, so what the streams hold is
+	// counted against the limit on the size of the output before any page is written.
+	d.heldBytes = saturatingAdd(d.heldBytes, len(formStream.raw))
+	if d.heldBytes > int(d.limits.MaxOutputBytes) {
+		return "", d.heldTooMuch()
+	}
 
 	var extLinks []ExternalLink
 	if cfg.importExternalLinks {
@@ -1135,82 +1151,105 @@ func (d *Document) ImportPage(pageNumber int, opts ...ImportOption) (TemplateID,
 	return pageID, nil
 }
 
+// buildImportedPageStream makes the Form XObject stream of an imported page (FpdiTrait::importPage).
+//
+// A page with one content stream passes it through as it is, with its filters. A page with
+// several has their content decoded and joined, compressed again when asked for. A page whose
+// content cannot be read gets an empty stream, as in PHP; the limits of this port end the import.
 func (d *Document) buildImportedPageStream(page *Page, parser *Parser, dict *Dictionary) (*Stream, error) {
-	pageDict, err := page.Dictionary()
-	if err != nil {
-		return nil, err
+	empty := func() (*Stream, error) {
+		dict.Set("Length", Integer{Value: 0})
+		return NewStream(dict, nil), nil
 	}
-	contentsVal, err := parser.Resolve(pageDict.Get("Contents"))
+
+	// PHP catches every FPDI exception from here on and imports the page with empty content.
+	// Without /Contents the page has no content, which PHP handles like any other.
+	contentsValue := Value(Null{})
+	object, err := page.dictionaryObject()
+	if err == nil {
+		if pageDict, err := dictionaryOf(object); err == nil {
+			if value, has := pageDict.Lookup("Contents"); has {
+				contentsValue = value
+			}
+		}
+	}
+	contents, err := parser.resolveNode(contentsValue)
 	if err != nil {
-		if isResourceLimitError(err) {
+		if isLimitError(err) {
 			return nil, err
 		}
-		dict.Set("Length", Integer{Value: 0})
-		return NewStream(dict, nil), nil
+		return empty()
 	}
 
-	// Single stream fast path: preserve original filtered bytes without re-compressing, matching FPDI.
-	var singleStream *Stream
-	switch c := contentsVal.(type) {
-	case *Stream:
-		singleStream = c
-	case *Array:
-		if len(c.Items) == 1 {
-			resolved, rerr := parser.Resolve(c.Items[0])
-			if rerr != nil {
-				if isResourceLimitError(rerr) {
-					return nil, rerr
+	// A single stream is passed through with its filters (FpdiTrait::importPage).
+	singleStream, isStream := contents.(*Stream)
+	if items, isArr := contents.(*Array); isArr && len(items.Items) == 1 && !isStream {
+		resolved, err := parser.resolveNode(items.Items[0])
+		if err != nil {
+			if isLimitError(err) {
+				return nil, err
+			}
+			return empty()
+		}
+		// PHP asks the item for a dictionary it does not have.
+		singleStream, isStream = resolved.(*Stream)
+		if !isStream {
+			return empty()
+		}
+	}
+	if isStream {
+		if filter, has := singleStream.Dict.Lookup("Filter"); has {
+			if _, isNull := filter.(Null); !isNull {
+				dict.Set("Filter", filter)
+			}
+		}
+		if decodeParms, has := singleStream.Dict.Lookup("DecodeParms"); has {
+			if _, isNull := decodeParms.(Null); !isNull {
+				dict.Set("DecodeParms", decodeParms)
+			}
+		}
+		// PHP writes the resolved /Length into the copy. The stream itself is kept as it was
+		// read: one without `endstream` fails when it is written, as it does in PHP.
+		length := Value(Null{})
+		if value, has := singleStream.Dict.Lookup("Length"); has {
+			resolved, err := parser.Resolve(value)
+			if err != nil {
+				if isLimitError(err) {
+					return nil, err
 				}
-			} else if stm, ok := resolved.(*Stream); ok {
-				singleStream = stm
+				return empty()
 			}
+			length = resolved
 		}
+		dict.Set("Length", length)
+		if singleStream.unextractable {
+			return &Stream{Dict: dict, unextractable: true, parser: parser}, nil
+		}
+		return NewStream(dict, singleStream.raw), nil
 	}
 
-	if singleStream != nil {
-		raw, rerr := singleStream.RawBytes()
-		if rerr != nil {
-			if isResourceLimitError(rerr) {
-				return nil, rerr
-			}
-			dict.Set("Length", Integer{Value: 0})
-			return NewStream(dict, nil), nil
+	// Several streams: decode and join them, compressed again when asked for.
+	unfiltered, err := page.ContentStream()
+	if err != nil {
+		if isLimitError(err) {
+			return nil, err
 		}
-		if filterVal, ok := singleStream.Dict.Lookup("Filter"); ok {
-			if _, isNull := filterVal.(Null); !isNull {
-				dict.Set("Filter", filterVal)
-			}
-		}
-		if dpVal, ok := singleStream.Dict.Lookup("DecodeParms"); ok {
-			if _, isNull := dpVal.(Null); !isNull {
-				dict.Set("DecodeParms", dpVal)
-			}
-		}
-		dict.Set("Length", Integer{Value: int64(len(raw))})
-		return NewStream(dict, raw), nil
+		return empty()
 	}
-
-	// Multi-stream or empty contents: decode, join with '\n', and optionally FlateDecode compress.
-	content, cerr := page.ContentStream()
-	if cerr != nil {
-		if isResourceLimitError(cerr) {
-			return nil, cerr
-		}
-		dict.Set("Length", Integer{Value: 0})
-		return NewStream(dict, nil), nil
-	}
-
-	payload := content
+	finalBytes := unfiltered
 	if d.compress {
-		compressed, zerr := zlibCompress(content)
-		if zerr != nil {
-			return nil, zerr
+		compressed, err := zlibCompress(unfiltered)
+		if err != nil {
+			return nil, err
 		}
-		payload = compressed
+		finalBytes = compressed
+	}
+	// PHP writes /Length first and /Filter after it.
+	dict.Set("Length", Integer{Value: int64(len(finalBytes))})
+	if d.compress {
 		dict.Set("Filter", Name{Value: "FlateDecode"})
 	}
-	dict.Set("Length", Integer{Value: int64(len(payload))})
-	return NewStream(dict, payload), nil
+	return NewStream(dict, finalBytes), nil
 }
 
 // GetTemplateSize returns the size and orientation of a user template or imported page in user units.
@@ -1417,6 +1456,11 @@ func (d *Document) Close() error {
 	return d.endDoc()
 }
 
+// heldTooMuch is the error of a document that holds more for its output than Limits.MaxOutputBytes.
+func (d *Document) heldTooMuch() error {
+	return fmt.Errorf("%w: streams held for the output exceed %d bytes", ErrOutputSizeExceeded, d.limits.MaxOutputBytes)
+}
+
 // CleanUp releases parsed source PDF readers held by the document.
 //
 // PHP equivalent: setasign\Fpdi\FpdiTrait::cleanUp().
@@ -1426,6 +1470,7 @@ func (d *Document) CleanUp() {
 	d.currentReaderID = ""
 	d.objectMap = make(map[string]map[int]int)
 	d.objectsToCopy = make(map[string][]int)
+	d.heldBytes = 0
 }
 
 // Output finalizes the document and returns the complete PDF byte slice.
@@ -1559,8 +1604,15 @@ func (d *Document) putLine(s string) {
 func (d *Document) newObj(explicit int) int {
 	n := explicit
 	if n == 0 {
+		if d.n >= maxInt {
+			d.writeErr = fmt.Errorf("%w: PDF object number overflow", ErrOutputSizeExceeded)
+			return maxInt
+		}
 		d.n++
 		n = d.n
+	}
+	if _, seen := d.offsets[n]; !seen && len(d.offsets) >= d.limits.MaxObjectCount {
+		d.writeErr = fmt.Errorf("%w: output PDF object count exceeds maximum (%d)", ErrObjectCountExceeded, d.limits.MaxObjectCount)
 	}
 	d.offsets[n] = d.buf.Len()
 	d.putLine(fmt.Sprintf("%d 0 obj", n))
@@ -1769,21 +1821,35 @@ func (d *Document) putResources() error {
 		parser := reader.Parser()
 		d.currentReaderID = readerID
 		for len(d.objectsToCopy[readerID]) > 0 {
+			// PHP takes the last object whose turn it got (array_pop).
 			stack := d.objectsToCopy[readerID]
 			objNum := stack[len(stack)-1]
 			d.objectsToCopy[readerID] = stack[:len(stack)-1]
+			destNum, copied := d.objectMap[readerID][objNum]
+			if !copied {
+				continue
+			}
 
 			obj, err := parser.IndirectObject(objNum)
 			if err != nil {
-				if isObjectNotFound(err) {
-					obj = &IndirectObject{ObjectNumber: objNum, Generation: 0, Value: Null{}}
+				// An object PHP does not find is written as null.
+				if errors.Is(err, ErrObjectNotFound) || errors.Is(err, ErrInvalidXref) {
+					obj = &IndirectObject{ObjectNumber: objNum, Value: Null{}}
 				} else {
 					return err
 				}
 			}
-			if err := d.writePDFValue(obj, 0); err != nil {
+			d.newObj(destNum)
+			if err := d.writePDFValue(obj.Value, 0); err != nil {
 				return err
 			}
+			switch obj.Value.(type) {
+			case *Array, *Dictionary, Token, *Stream:
+				// already ends with a newline
+			default:
+				d.putRaw("\n")
+			}
+			d.putLine("endobj")
 			if d.writeErr != nil {
 				return d.writeErr
 			}
@@ -1810,10 +1876,6 @@ func (d *Document) putResources() error {
 	d.putLine(">>")
 	d.putLine("endobj")
 	return d.writeErr
-}
-
-func isObjectNotFound(err error) bool {
-	return err != nil && strings.Contains(err.Error(), ErrObjectNotFound.Error())
 }
 
 func (d *Document) writePDFValue(v Value, depth int) error {
@@ -1866,10 +1928,9 @@ func (d *Document) writePDFValue(v Value, depth int) error {
 		if err != nil {
 			return err
 		}
-		// Ensure written /Length matches the exact serialized raw bytes.
-		outDict := val.Dict.Clone()
-		outDict.Set("Length", Integer{Value: int64(len(raw))})
-		if err := d.writePDFValue(outDict, depth+1); err != nil {
+		// The dictionary is written as it is, its /Length included: PHP writes the length it
+		// resolved into the copy of a page's stream, and nothing into that of any other.
+		if err := d.writePDFValue(val.Dict, depth+1); err != nil {
 			return err
 		}
 		d.putStream(raw)
@@ -1890,45 +1951,28 @@ func (d *Document) writePDFValue(v Value, depth int) error {
 		}
 		d.putRaw(fmt.Sprintf("%d 0 R ", mapped))
 	case *IndirectObject:
-		mapped := d.objectMap[d.currentReaderID][val.ObjectNumber]
-		d.newObj(mapped)
-		if err := d.writePDFValue(val.Value, depth+1); err != nil {
-			return err
-		}
-		switch val.Value.(type) {
-		case *Array, *Dictionary, Token, *Stream:
-			// already ends with newline
-		default:
-			d.putRaw("\n")
-		}
-		d.putLine("endobj")
+		// An `N G obj` head around a value is no value of its own.
+		return d.writePDFValue(val.Value, depth+1)
 	}
 	return d.writeErr
 }
 
 func (d *Document) putInfo() {
-	t := time.Now()
-	if d.creationDate != nil {
-		t = *d.creationDate
-	}
-	dateStr := formatPDFDate(t)
-	d.setMetadata("CreationDate", dateStr)
 	for _, entry := range d.metadata {
 		s, _ := entry.Value.(String)
 		d.putLine("/" + entry.Key + " " + fpdfTextString(s.Value))
 	}
+	// FPDF adds the date after the other entries (FPDF::_putinfo()).
+	t := time.Now()
+	if d.creationDate != nil {
+		t = *d.creationDate
+	}
+	d.putLine("/CreationDate (" + formatPDFDate(t) + ")")
 }
 
+// formatPDFDate is the date as FPDF writes it: PHP's date('YmdHis'), with a `D:` in front.
 func formatPDFDate(t time.Time) string {
-	_, offset := t.Zone()
-	sign := "+"
-	if offset < 0 {
-		sign = "-"
-		offset = -offset
-	}
-	hours := offset / 3600
-	mins := (offset % 3600) / 60
-	return fmt.Sprintf("D:%s%s%02d'%02d'", t.Format("20060102150405"), sign, hours, mins)
+	return "D:" + t.Format("20060102150405")
 }
 
 func (d *Document) putCatalog() {

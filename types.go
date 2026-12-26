@@ -303,10 +303,17 @@ type DictEntry struct {
 	Value Value
 }
 
+// indexedFrom is the number of entries from which a dictionary keeps an index of its keys, so
+// that a lookup does not scan every entry (PdfDictionary::create in PHP relies on the array
+// hash table).
+const indexedFrom = 16
+
 // Dictionary represents a PDF dictionary object with deterministic key order.
 // PHP equivalent: setasign\Fpdi\PdfParser\Type\PdfDictionary.
 type Dictionary struct {
 	Entries []DictEntry
+	// The position of each key in Entries; kept from indexedFrom entries on.
+	index map[string]int
 }
 
 func (*Dictionary) pdfValue() {}
@@ -316,16 +323,40 @@ func NewDictionary() *Dictionary {
 	return &Dictionary{}
 }
 
+// buildIndex indexes the keys of d.
+func (d *Dictionary) buildIndex() {
+	index := make(map[string]int, len(d.Entries))
+	for i, entry := range d.Entries {
+		index[entry.Key] = i
+	}
+	d.index = index
+}
+
+// position returns the position of key in the entries, counting from the first one.
+func (d *Dictionary) position(key string) (int, bool) {
+	if d.index == nil && len(d.Entries) >= indexedFrom {
+		d.buildIndex()
+	}
+	if d.index != nil {
+		i, ok := d.index[key]
+		return i, ok
+	}
+	for i := len(d.Entries) - 1; i >= 0; i-- {
+		if d.Entries[i].Key == key {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
 // Get returns the value for key, or [Null] if the key is absent.
 // PHP equivalent: setasign\Fpdi\PdfParser\Type\PdfDictionary::get().
 func (d *Dictionary) Get(key string) Value {
 	if d == nil {
 		return Null{}
 	}
-	for i := len(d.Entries) - 1; i >= 0; i-- {
-		if d.Entries[i].Key == key {
-			return d.Entries[i].Value
-		}
+	if value, ok := d.Lookup(key); ok {
+		return value
 	}
 	return Null{}
 }
@@ -335,10 +366,8 @@ func (d *Dictionary) Lookup(key string) (Value, bool) {
 	if d == nil {
 		return nil, false
 	}
-	for i := len(d.Entries) - 1; i >= 0; i-- {
-		if d.Entries[i].Key == key {
-			return d.Entries[i].Value, true
-		}
+	if i, ok := d.position(key); ok {
+		return d.Entries[i].Value, true
 	}
 	return nil, false
 }
@@ -351,13 +380,16 @@ func (d *Dictionary) Has(key string) bool {
 
 // Set replaces an existing key or appends a new entry.
 func (d *Dictionary) Set(key string, val Value) {
-	for i := range d.Entries {
-		if d.Entries[i].Key == key {
-			d.Entries[i].Value = val
-			return
-		}
+	if i, ok := d.position(key); ok {
+		d.Entries[i].Value = val
+		return
 	}
 	d.Entries = append(d.Entries, DictEntry{Key: key, Value: val})
+	if d.index != nil {
+		d.index[key] = len(d.Entries) - 1
+	} else if len(d.Entries) >= indexedFrom {
+		d.buildIndex()
+	}
 }
 
 // Delete removes key from d if present.
@@ -369,6 +401,8 @@ func (d *Dictionary) Delete(key string) {
 		}
 	}
 	d.Entries = out
+	// The positions changed; the index is built again when it is needed.
+	d.index = nil
 }
 
 // Clone returns a shallow copy of d with its own entry slice.
@@ -381,17 +415,19 @@ func (d *Dictionary) Clone() *Dictionary {
 	return &Dictionary{Entries: entries}
 }
 
-// Stream represents a PDF stream object (dictionary plus raw or deferred byte payload).
+// Stream represents a PDF stream object: its dictionary and its raw (filtered) bytes as they
+// are stored between `stream` and `endstream`.
+//
+// FPDI reads the bytes of a stream only when they are asked for, so an object whose `endstream`
+// is missing is read like any other; the error comes when its bytes are requested.
+//
 // PHP equivalent: setasign\Fpdi\PdfParser\Type\PdfStream.
 type Stream struct {
 	Dict *Dictionary
-
-	// raw holds the raw (possibly filtered) stream bytes when loaded.
-	raw    []byte
-	loaded bool
-
-	// deferred position inside a parser's input buffer for lazy loading.
-	offset int
+	raw  []byte
+	// The document has no `endstream` for this stream, so its bytes could not be read.
+	unextractable bool
+	// The parser the stream was read by, for its limits and its count of decoded bytes.
 	parser *Parser
 }
 
@@ -404,31 +440,18 @@ func NewStream(dict *Dictionary, raw []byte) *Stream {
 	}
 	cp := make([]byte, len(raw))
 	copy(cp, raw)
-	return &Stream{
-		Dict:   dict,
-		raw:    cp,
-		loaded: true,
-	}
+	return &Stream{Dict: dict, raw: cp}
 }
 
-// RawBytes returns the raw (filtered) stream bytes, loading them lazily from the parser if needed.
-// PHP equivalent: setasign\Fpdi\PdfParser\Type\PdfStream::getStream().
+// RawBytes returns the raw (encoded) stream bytes (PdfStream::getStream in PHP): the error that
+// method raises in PHP when the document has no `endstream` for them.
 func (s *Stream) RawBytes() ([]byte, error) {
 	if s == nil {
 		return nil, fmt.Errorf("%w: nil stream", ErrInvalidType)
 	}
-	if s.loaded {
-		return s.raw, nil
+	if s.unextractable {
+		return nil, typeError("cannot extract stream")
 	}
-	if s.parser == nil {
-		return nil, fmt.Errorf("%w: stream has no backing parser", ErrInvalidPDF)
-	}
-	data, err := s.parser.extractStreamBytes(s)
-	if err != nil {
-		return nil, err
-	}
-	s.raw = data
-	s.loaded = true
 	return s.raw, nil
 }
 
@@ -440,52 +463,38 @@ func (s *Stream) UnfilteredBytes() ([]byte, error) {
 		return nil, err
 	}
 	limits := DefaultLimits()
-	var budget *int64
+	budget := int64(0)
 	if s.parser != nil {
 		limits = s.parser.limits
-		budget = &s.parser.totalDecompressed
+		budget = s.parser.decodedBytes
 	}
-	return decodeStream(raw, s.Dict, s.parser, limits, budget)
+	decoded, err := decodeStreamFilters(raw, s.Dict, limits, &budget)
+	if s.parser != nil {
+		s.parser.decodedBytes = budget
+	}
+	return decoded, err
 }
 
-// Filters returns the resolved filter names configured on the stream's /Filter entry.
-// PHP equivalent: setasign\Fpdi\PdfParser\Type\PdfStream::getFilters().
+// Filters returns the filter names the stream's dictionary declares
+// (PdfStream::getFilters in PHP). An entry that is no name, an indirect reference included, is
+// left out.
 func (s *Stream) Filters() ([]Name, error) {
 	if s == nil || s.Dict == nil {
 		return nil, nil
 	}
-	var f Value = s.Dict.Get("Filter")
-	if s.parser != nil {
-		var err error
-		f, err = s.parser.Resolve(f)
-		if err != nil {
-			return nil, err
-		}
-	}
-	switch v := f.(type) {
-	case Null:
-		return nil, nil
+	switch v := s.Dict.Get("Filter").(type) {
 	case Name:
 		return []Name{v}, nil
 	case *Array:
 		out := make([]Name, 0, len(v.Items))
 		for _, item := range v.Items {
-			resolved := item
-			if s.parser != nil {
-				var err error
-				resolved, err = s.parser.Resolve(item)
-				if err != nil {
-					return nil, err
-				}
-			}
-			if name, ok := resolved.(Name); ok {
+			if name, ok := item.(Name); ok {
 				out = append(out, name)
 			}
 		}
 		return out, nil
-	default:
-		return nil, nil
 	}
+	return nil, nil
 }
 
 // IndirectRef represents a PDF indirect object reference (`N G R`).
@@ -557,7 +566,8 @@ func formatPDFReal(f float64) string {
 	s := strconv.FormatFloat(f, 'f', 5, 64)
 	s = strings.TrimRight(s, "0")
 	s = strings.TrimRight(s, ".")
-	if s == "" || s == "-0" {
+	// A negative value so small that it rounds to nothing keeps its sign (`-0`).
+	if s == "" {
 		return "0"
 	}
 	return s

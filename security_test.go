@@ -27,7 +27,8 @@ func TestSecurityCyclicXrefPrev(t *testing.T) {
 	}
 }
 
-func TestSecurityXrefChainDepthLimit(t *testing.T) {
+// FPDI has no limit on the length of a /Prev chain; cycle detection is what stops one.
+func TestSecurityLongXrefChainIsRead(t *testing.T) {
 	var buf bytes.Buffer
 	buf.WriteString("%PDF-1.4\n1 0 obj\n<</Type /Catalog /Pages 2 0 R>>\nendobj\n")
 	buf.WriteString("2 0 obj\n<</Type /Pages /Kids [] /Count 0>>\nendobj\n")
@@ -45,12 +46,15 @@ func TestSecurityXrefChainDepthLimit(t *testing.T) {
 	}
 	fmt.Fprintf(&buf, "startxref\n%d\n%%%%EOF\n", prev)
 
-	p, err := ParseBytes(buf.Bytes(), WithLimits(Limits{MaxXrefChainDepth: 3}))
+	p, err := ParseBytes(buf.Bytes())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Catalog(); !errors.Is(err, ErrNestingDepthExceeded) {
-		t.Fatalf("expected ErrNestingDepthExceeded, got %v", err)
+	if n, err := p.XrefSectionCount(); err != nil || n != 6 {
+		t.Fatalf("XrefSectionCount() = %d, %v; want 6, nil", n, err)
+	}
+	if _, err := p.Catalog(); err != nil {
+		t.Fatalf("a long /Prev chain is read, got %v", err)
 	}
 }
 
@@ -174,7 +178,7 @@ func TestSecurityZlibBombBounded(t *testing.T) {
 	}
 }
 
-func TestSecurityNestingDepthAndFilterChainLimits(t *testing.T) {
+func TestSecurityNestingDepthLimit(t *testing.T) {
 	// Deeply nested arrays exceeding MaxNestedObjectDepth.
 	nested := strings.Repeat("[", 30) + "1" + strings.Repeat("]", 30)
 	var pdf bytes.Buffer
@@ -193,18 +197,6 @@ func TestSecurityNestingDepthAndFilterChainLimits(t *testing.T) {
 	}
 	if _, err := p.Catalog(); !errors.Is(err, ErrNestingDepthExceeded) {
 		t.Fatalf("expected ErrNestingDepthExceeded, got %v", err)
-	}
-
-	// Filter chain exceeding MaxFilterChainLength.
-	dict := NewDictionary()
-	var filters []Value
-	for i := 0; i < 12; i++ {
-		filters = append(filters, Name{Value: "ASCIIHexDecode"})
-	}
-	dict.Set("Filter", &Array{Items: filters})
-	stm := NewStream(dict, []byte("41>"))
-	if _, err := stm.UnfilteredBytes(); !errors.Is(err, ErrFilterChainExceeded) {
-		t.Fatalf("expected ErrFilterChainExceeded, got %v", err)
 	}
 }
 
@@ -238,12 +230,16 @@ func TestSecurityObjectCountInputAndOutputCaps(t *testing.T) {
 		t.Fatalf("expected ErrInputSizeExceeded, got %v", err)
 	}
 
-	// Object count cap.
+	// Object count cap: the catalog, the page tree and then the page are one object too many.
 	p, err := ParseBytes(base, WithLimits(Limits{MaxObjectCount: 2}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Catalog(); !errors.Is(err, ErrObjectCountExceeded) {
+	r, err := NewReader(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Page(1); !errors.Is(err, ErrObjectCountExceeded) {
 		t.Fatalf("expected ErrObjectCountExceeded, got %v", err)
 	}
 

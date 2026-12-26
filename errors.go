@@ -68,9 +68,6 @@ var (
 	// ErrOutputSizeExceeded indicates that the generated PDF exceeded [Limits.MaxOutputBytes].
 	ErrOutputSizeExceeded = errors.New("pdfmerge: output PDF size limit exceeded")
 
-	// ErrFilterChainExceeded indicates that a stream specifies more filters than [Limits.MaxFilterChainLength].
-	ErrFilterChainExceeded = errors.New("pdfmerge: stream filter chain limit exceeded")
-
 	// ErrUnsupportedFilter indicates a stream filter that is not implemented.
 	// PHP equivalent: setasign\Fpdi\PdfParser\Filter\FilterException::UNSUPPORTED_FILTER.
 	ErrUnsupportedFilter = errors.New("pdfmerge: unsupported stream filter")
@@ -85,6 +82,11 @@ var (
 
 	// ErrPageOutOfRange indicates a requested page number outside 1..PageCount.
 	ErrPageOutOfRange = errors.New("pdfmerge: page number out of range")
+
+	// ErrReader indicates that a page could not be read: its content or its links are of a kind
+	// the reader does not handle.
+	// PHP equivalent: setasign\Fpdi\PdfReader\PdfReaderException.
+	ErrReader = errors.New("pdfmerge: page cannot be read")
 
 	// ErrPageNotFound indicates that a page number could not be resolved in the page tree.
 	// PHP equivalent: setasign\Fpdi\PdfReader\PdfReaderException::MISSING_DATA.
