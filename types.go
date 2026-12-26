@@ -236,17 +236,22 @@ func UnescapeString(s string) string {
 		case '\n':
 			// line continuation
 		default:
-			if s[i] >= '0' && s[i] <= '7' {
-				val := int(s[i] - '0')
-				if i+1 < n && s[i+1] >= '0' && s[i+1] <= '7' {
-					i++
-					val = val*8 + int(s[i]-'0')
-					if i+1 < n && s[i+1] >= '0' && s[i+1] <= '7' {
-						i++
-						val = val*8 + int(s[i]-'0')
+			if s[i] >= '0' && s[i] <= '9' {
+				// Up to three digits, then PHP's octdec() and chr(): a digit above 7 counts for
+				// nothing, and the value is cut to a byte.
+				end := min(i+3, n)
+				taken := 0
+				for i+taken < end && s[i+taken] >= '0' && s[i+taken] <= '9' {
+					taken++
+				}
+				val := 0
+				for k := range taken {
+					if digit := s[i+k]; digit <= '7' {
+						val = val*8 + int(digit-'0')
 					}
 				}
-				b.WriteByte(byte(val & 0xff))
+				i += taken - 1
+				b.WriteByte(byte(val))
 			} else {
 				b.WriteByte(s[i])
 			}
