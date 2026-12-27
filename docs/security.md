@@ -11,7 +11,7 @@ Because PDF files are complex binary containers that frequently come from untrus
 | `MaxInputBytes` | 64 MiB | Oversized input intake from `io.Reader`, files, or uploads |
 | `MaxDecompressedBytes` | 32 MiB | A compression bomb in one stream, with any filter and at every stage of a chain of filters |
 | `MaxTotalDecompressedBytes` | 128 MiB | Many streams that each stay under the limit above, in one document |
-| `MaxNestedObjectDepth` | 20 | Deeply nested direct arrays and dictionaries |
+| `MaxNestedObjectDepth` | 20 | Deeply nested direct arrays and dictionaries, and a long run of `N G obj` heads around one value |
 | `MaxNestedObjectCount` | 50,000 | More values and keys in one object than the limit |
 | `MaxXrefEntries` | 500,000 | A cross-reference table with very many entries |
 | `MaxObjectCount` | 500,000 | Huge object copy graphs |
@@ -20,7 +20,17 @@ Because PDF files are complex binary containers that frequently come from untrus
 | `MaxPageCount` | 100,000 | A page tree with more pages than the limit |
 | `TrailerSearchLength` | 5500 bytes | The window at the end of the document in which `startxref` is looked for |
 
-FPDI has four of these limits: `MaxDecompressedBytes`, `MaxNestedObjectDepth`, `MaxNestedObjectCount` and `TrailerSearchLength` have the values of `setasign/fpdi` 2.6.12. The other seven are this port's own, and they are why a document can be refused here that PHP merges. `MaxXrefEntries` counts the entries that exist, as FPDI reads them: a `/Size` far larger than the table costs nothing.
+Three more bounds are the same for every document. They are not fields of `Limits`:
+
+| Bound | Value | Protects against |
+| --- | --- | --- |
+| `MaxChainSteps` | 1,000,000 steps | A chain of references, or a walk up `/Parent` or down `/Pages`, that is walked again for every use. The first step of a chain and the first `FreeChainNodes` (64) nodes of a walk cost nothing |
+| `MaxLinkValues` | 1,000,000 values | Links that each hold a flattened copy of a large annotation dictionary |
+| Bytes read more than once | 4 × (input + bytes decoded) + 1 MiB | Objects that start inside each other, so that each one reads on to the end of the document, and searches that each cover the document again. An honest document reads each of its bytes about once |
+
+Decoding is charged with what it made also when it fails, and a stream without a filter is charged each time the content of a page names it. The addresses and strings of links count toward `MaxOutputBytes` while the links are read. `Parser.ReadCost` returns the bytes covered, the bytes decoded, the chain steps and the link values of a document so far.
+
+FPDI has four of the limits above: `MaxDecompressedBytes`, `MaxNestedObjectDepth`, `MaxNestedObjectCount` and `TrailerSearchLength` have the values of `setasign/fpdi` 2.6.12. The others are this port's own, and they are why a document can be refused here that PHP merges. `MaxXrefEntries` counts the entries that exist, as FPDI reads them: a `/Size` far larger than the table costs nothing.
 
 In addition:
 
