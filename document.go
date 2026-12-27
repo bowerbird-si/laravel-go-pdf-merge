@@ -1893,8 +1893,10 @@ func (d *Document) writePDFValue(v Value, depth int) error {
 	if d.writeErr != nil {
 		return d.writeErr
 	}
-	if depth > d.limits.MaxNestedObjectDepth+4 {
-		return fmt.Errorf("%w: write nesting exceeded %d", ErrNestingDepthExceeded, d.limits.MaxNestedObjectDepth)
+	// A value that was read holds at most MaxNestedObjectDepth heads around containers nested
+	// MaxNestedObjectDepth deep, under a few of the writer's own.
+	if depth > 2*d.limits.MaxNestedObjectDepth+4 {
+		return fmt.Errorf("%w: write nesting exceeded %d", ErrNestingDepthExceeded, 2*d.limits.MaxNestedObjectDepth+4)
 	}
 	switch val := v.(type) {
 	case Integer:
