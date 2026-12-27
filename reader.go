@@ -416,6 +416,8 @@ func (pg *Page) collectInherited(page *IndirectObject, found map[string]pageDict
 	visited := map[int]bool{page.ObjectNumber: true}
 	// The object whose dictionary is looked at.
 	current := page
+	// The nodes met beyond the free ones are steps of a chain.
+	nodes := int64(0)
 	// A parent that is no dictionary ends the walk.
 	for {
 		dict, err := dictionaryOf(current)
@@ -445,6 +447,12 @@ func (pg *Page) collectInherited(page *IndirectObject, found map[string]pageDict
 				return fmt.Errorf("%w: %w", ErrCyclicPageTree, err)
 			}
 			return err
+		}
+		nodes++
+		if nodes > FreeChainNodes {
+			if err := pg.parser.chargeChainStep(); err != nil {
+				return err
+			}
 		}
 		if owner != nil {
 			current = owner
@@ -612,7 +620,7 @@ func (pg *Page) ContentStream() ([]byte, error) {
 }
 
 // ExternalLinks extracts all external URI link annotations on the page normalized to box and rotation.
-// A link that cannot be read is left out, as in PHP.
+// A link that cannot be read is left out, as in PHP; a limit that was passed is the error.
 //
 // PHP equivalent: setasign\Fpdi\PdfReader\Page::getExternalLinks().
 func (pg *Page) ExternalLinks(box PageBox) ([]ExternalLink, error) {
@@ -629,7 +637,13 @@ func (pg *Page) ExternalLinks(box PageBox) ([]ExternalLink, error) {
 		return []ExternalLink{}, nil
 	}
 	resolved, err := resolveOpt(pg.parser, annotsValue)
-	if err != nil || resolved == nil {
+	if err != nil {
+		if isLimitError(err) {
+			return nil, err
+		}
+		return []ExternalLink{}, nil
+	}
+	if resolved == nil {
 		return []ExternalLink{}, nil
 	}
 	entries, isArray := resolved.(*Array)
@@ -643,15 +657,25 @@ func (pg *Page) ExternalLinks(box PageBox) ([]ExternalLink, error) {
 			links = append(links, link)
 		}
 	}
+	// A limit passed while a link was left out is the error.
+	if err := pg.parser.takePassedLimit(); err != nil {
+		return nil, err
+	}
 	return links, nil
 }
 
-// externalLink is one link annotation, or false when it is no URI link or cannot be read.
+// externalLink is one link annotation, or false when it is no URI link or cannot be read. A limit
+// passed on the way is kept for [Page.ExternalLinks].
 func (pg *Page) externalLink(entry Value, box PageBox) (ExternalLink, bool) {
 	parser := pg.parser
+	// none answers an error that only leaves the link out; a limit that was passed is kept.
+	none := func(err error) (ExternalLink, bool) {
+		parser.passOver(err)
+		return ExternalLink{}, false
+	}
 	annotationValue, err := resolveOpt(parser, entry)
 	if err != nil {
-		return ExternalLink{}, false
+		return none(err)
 	}
 	annot, isDict := annotationValue.(*Dictionary)
 	if !isDict {
@@ -664,6 +688,7 @@ func (pg *Page) externalLink(entry Value, box PageBox) (ExternalLink, bool) {
 		}
 		resolved, err := resolveOpt(parser, value)
 		if err != nil {
+			parser.passOver(err)
 			return false
 		}
 		name, isName := resolved.(Name)
@@ -677,7 +702,7 @@ func (pg *Page) externalLink(entry Value, box PageBox) (ExternalLink, bool) {
 	if dest, has := annot.Lookup("Dest"); has {
 		resolved, err := resolveOpt(parser, dest)
 		if err != nil {
-			return ExternalLink{}, false
+			return none(err)
 		}
 		if _, isNull := resolved.(Null); !isNull {
 			return ExternalLink{}, false
@@ -685,7 +710,7 @@ func (pg *Page) externalLink(entry Value, box PageBox) (ExternalLink, bool) {
 	}
 	actionValue, err := resolveOptValue(parser, annot, "A")
 	if err != nil {
-		return ExternalLink{}, false
+		return none(err)
 	}
 	action, isDict := actionValue.(*Dictionary)
 	if !isDict {
@@ -697,7 +722,7 @@ func (pg *Page) externalLink(entry Value, box PageBox) (ExternalLink, bool) {
 	}
 	resolvedType, err := resolveOpt(parser, actionType)
 	if err != nil {
-		return ExternalLink{}, false
+		return none(err)
 	}
 	if name, isName := resolvedType.(Name); !isName || name.Value != "URI" {
 		return ExternalLink{}, false
@@ -705,7 +730,7 @@ func (pg *Page) externalLink(entry Value, box PageBox) (ExternalLink, bool) {
 
 	uriValue, err := resolveOptValue(parser, action, "URI")
 	if err != nil {
-		return ExternalLink{}, false
+		return none(err)
 	}
 	var uriBytes []byte
 	switch uri := uriValue.(type) {
@@ -719,11 +744,15 @@ func (pg *Page) externalLink(entry Value, box PageBox) (ExternalLink, bool) {
 	default:
 		return ExternalLink{}, false
 	}
+	// The links hold their URI for the output, as they hold the bytes of the page.
+	if err := parser.chargeLinkBytes(len(uriBytes)); err != nil {
+		return none(err)
+	}
 	uri := string(uriBytes)
 
 	rectValue, err := resolveOptValue(parser, annot, "Rect")
 	if err != nil {
-		return ExternalLink{}, false
+		return none(err)
 	}
 	rectArray, isArr := rectValue.(*Array)
 	if !isArr || len(rectArray.Items) != 4 {
@@ -731,19 +760,22 @@ func (pg *Page) externalLink(entry Value, box PageBox) (ExternalLink, bool) {
 	}
 	rect, err := rectangleFromResolved(rectValue, parser)
 	if err != nil {
-		return ExternalLink{}, false
+		return none(err)
 	}
 	if rect.Width() == 0 || rect.Height() == 0 {
 		return ExternalLink{}, false
 	}
 
 	bbox, hasBox, err := pg.Boundary(box, true)
-	if err != nil || !hasBox {
+	if err != nil {
+		return none(err)
+	}
+	if !hasBox {
 		return ExternalLink{}, false
 	}
 	rotation, err := pg.Rotation()
 	if err != nil {
-		return ExternalLink{}, false
+		return none(err)
 	}
 
 	gs := NewGraphicsState()
@@ -768,18 +800,18 @@ func (pg *Page) externalLink(entry Value, box PageBox) (ExternalLink, bool) {
 	if quadPointsValue, has := annot.Lookup("QuadPoints"); has {
 		quadPoints, err := resolveOpt(parser, quadPointsValue)
 		if err != nil {
-			return ExternalLink{}, false
+			return none(err)
 		}
 		if qpArray, isArr := quadPoints.(*Array); isArr && len(qpArray.Items)%8 == 0 {
 			normalizedQuadPoints = []float64{}
 			for i := 0; i+1 < len(qpArray.Items); i += 2 {
 				x, err := resolveOpt(parser, qpArray.Items[i])
 				if err != nil {
-					return ExternalLink{}, false
+					return none(err)
 				}
 				y, err := resolveOpt(parser, qpArray.Items[i+1])
 				if err != nil {
-					return ExternalLink{}, false
+					return none(err)
 				}
 				xFloat, errX := asF64(x)
 				yFloat, errY := asF64(y)
@@ -787,6 +819,12 @@ func (pg *Page) externalLink(entry Value, box PageBox) (ExternalLink, bool) {
 					return ExternalLink{}, false
 				}
 				point := gs.ToUserSpace(Vector{X: xFloat, Y: yFloat})
+				if err := parser.chargeLinkValue(); err != nil {
+					return none(err)
+				}
+				if err := parser.chargeLinkValue(); err != nil {
+					return none(err)
+				}
 				normalizedQuadPoints = append(normalizedQuadPoints, point.X, point.Y)
 			}
 		}
@@ -802,11 +840,15 @@ func (pg *Page) externalLink(entry Value, box PageBox) (ExternalLink, bool) {
 	}
 	flattened, err := parser.Flatten(extra)
 	if err != nil {
-		return ExternalLink{}, false
+		return none(err)
 	}
 	flatDict, isDict := flattened.(*Dictionary)
 	if !isDict {
 		return ExternalLink{}, false
+	}
+	// The links hold their strings for the output too.
+	if err := parser.chargeLinkBytes(stringBytesIn(flatDict)); err != nil {
+		return none(err)
 	}
 
 	return ExternalLink{
@@ -820,6 +862,36 @@ func (pg *Page) externalLink(entry Value, box PageBox) (ExternalLink, bool) {
 // resolveOpt resolves a reference or embedded object, or gives the error it failed with.
 func resolveOpt(parser *Parser, value Value) (Value, error) {
 	return parser.resolveNode(value)
+}
+
+// stringBytesIn is the number of bytes of strings a dictionary holds, literal and hexadecimal
+// ones, at any depth.
+func stringBytesIn(dict *Dictionary) int {
+	total := 0
+	for _, entry := range dict.Entries {
+		total += stringBytesOf(entry.Value)
+	}
+	return total
+}
+
+func stringBytesOf(value Value) int {
+	switch v := value.(type) {
+	case String:
+		return len(v.Value)
+	case HexString:
+		return len(v.Value)
+	case *Array:
+		total := 0
+		for _, item := range v.Items {
+			total += stringBytesOf(item)
+		}
+		return total
+	case *Dictionary:
+		return stringBytesIn(v)
+	case *IndirectObject:
+		return stringBytesOf(v.Value)
+	}
+	return 0
 }
 
 // resolveOptValue resolves the entry `key` of dict, or gives an error when it is missing or
@@ -1052,6 +1124,8 @@ func (r *Reader) pageBelow(entry *IndirectObject, pageNumber int) (*IndirectObje
 		return nil, err
 	}
 	visited := map[int]bool{page.ObjectNumber: true}
+	// The nodes met beyond the free ones are steps of a chain.
+	nodes := int64(0)
 	for {
 		// A node without kids makes PHP read every page object in the tree.
 		if len(kids.Items) == 0 {
@@ -1072,6 +1146,12 @@ func (r *Reader) pageBelow(entry *IndirectObject, pageNumber int) (*IndirectObje
 		dict, err := dictionaryOf(object)
 		if err != nil {
 			return nil, err
+		}
+		nodes++
+		if nodes > FreeChainNodes {
+			if err := r.parser.chargeChainStep(); err != nil {
+				return nil, err
+			}
 		}
 		if !isPagesNode(dict) {
 			return object, nil
@@ -1171,6 +1251,8 @@ func (r *Reader) walkKids(root *Dictionary, leafShortcut bool, visited map[int]b
 	}
 	stack := []node{{kids: kids, isLeaf: isLeaf}}
 	collected := []pageEntry{}
+	// The nodes met beyond the free ones are steps of a chain.
+	nodes := int64(0)
 	for len(stack) > 0 {
 		current := &stack[len(stack)-1]
 		// A node whose kids are all visited is done.
@@ -1203,6 +1285,12 @@ func (r *Reader) walkKids(root *Dictionary, leafShortcut bool, visited map[int]b
 		if !isDict {
 			// PHP asks for the object's /Type, which takes a dictionary.
 			return nil, typeError("dictionary value expected")
+		}
+		nodes++
+		if nodes > FreeChainNodes {
+			if err := r.parser.chargeChainStep(); err != nil {
+				return nil, err
+			}
 		}
 		if isPagesNode(dict) {
 			kids, isLeaf, err := nodeKids(r.parser, dict, leafShortcut)
