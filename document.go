@@ -2030,23 +2030,24 @@ func (d *Document) putCatalog() {
 }
 
 func fpdfEscape(s string) string {
+	// A byte that needs no backslash is written with the run it is in, not on its own.
 	var b strings.Builder
 	b.Grow(len(s))
-	for i := range s {
-		switch s[i] {
-		case '\\':
-			b.WriteString(`\\`)
-		case '(':
-			b.WriteString(`\(`)
-		case ')':
-			b.WriteString(`\)`)
-		case '\r':
-			b.WriteString(`\r`)
-		default:
+	for {
+		i := strings.IndexAny(s, "\\()\r")
+		if i < 0 {
+			b.WriteString(s)
+			return b.String()
+		}
+		b.WriteString(s[:i])
+		b.WriteByte('\\')
+		if s[i] == '\r' {
+			b.WriteByte('r')
+		} else {
 			b.WriteByte(s[i])
 		}
+		s = s[i+1:]
 	}
-	return b.String()
 }
 
 func fpdfTextString(s string) string {
