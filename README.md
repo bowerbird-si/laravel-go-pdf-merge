@@ -6,7 +6,7 @@
 
 Go port of [`setasign/fpdi`](https://github.com/Setasign/FPDI) and [`webklex/laravel-pdfmerger`](https://github.com/Webklex/laravel-pdfmerger): parse existing PDFs, import pages as reusable Form XObject templates, and merge PDF documents for Laravel for Go.
 
-The root `pdfmerge` package depends only on the Go standard library and enforces bounded security limits for untrusted PDF input. The `laravelpdfmerge` subpackage integrates with Laravel for Go (`go.laravel.com` v0.5.0) for service registration, multipart uploads, storage disks, and HTTP PDF responses.
+The root `pdfmerge` package depends only on the Go standard library and enforces bounded security limits for untrusted PDF input. The `laravelpdfmerge` subpackage integrates with Laravel for Go (`go.laravel.com` v0.7.0) for service registration, multipart uploads, storage disks, and HTTP PDF responses.
 
 **Status:** in development, not released yet.
 
@@ -133,7 +133,7 @@ See the [guide](docs/index.md), [Getting started](docs/getting-started.md), [Coo
 <!-- kit:compatibility -->
 | Module | Framework | Lowest supported | Latest tested | Go |
 | --- | --- | --- | --- | --- |
-| `github.com/bowerbird-si/laravel-go-pdf-merge` | `go.laravel.com` v0.5.0 | v0.5.0 | v0.5.0 | 1.27 |
+| `github.com/bowerbird-si/laravel-go-pdf-merge` | `go.laravel.com` v0.7.0 | v0.7.0 | v0.7.0 | 1.27 |
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->

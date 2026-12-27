@@ -18,5 +18,5 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
   more than once, steps in chains of references and in walks through the page tree
   (`MaxChainSteps`), and values held by the links of its pages (`MaxLinkValues`).
   `Parser.ReadCost` returns what reading a document took so far.
-- Laravel for Go v0.5.0 adapter package (`laravelpdfmerge`) with service registration, merger
+- Laravel for Go v0.7.0 adapter package (`laravelpdfmerge`) with service registration, merger
   factories, upload helpers, storage disk writes and inline or attachment PDF responses.

@@ -5,7 +5,7 @@ Install laravel-go-pdf-merge, merge PDFs with the stdlib-only core package, and 
 ## Prerequisites
 
 - Go 1.27 or newer
-- Optional: Laravel for Go (`go.laravel.com` v0.5.0) when using the `laravelpdfmerge` adapter subpackage
+- Optional: Laravel for Go (`go.laravel.com` v0.7.0) when using the `laravelpdfmerge` adapter subpackage
 
 ## Installation
 
