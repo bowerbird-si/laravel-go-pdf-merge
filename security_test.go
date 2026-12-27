@@ -48,6 +48,20 @@ func (d *testDoc) stream(num int, dict string, data []byte) {
 // offset is where the object written under num starts.
 func (d *testDoc) offset(num int) int { return d.offsets[num] }
 
+// pageOne reads the document held by p and returns its first page.
+func pageOne(t *testing.T, p *Parser) *Page {
+	t.Helper()
+	r, err := NewReader(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := r.Page(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return page
+}
+
 // finish ends the document with a table for the objects written and trailer as its trailer.
 func (d *testDoc) finish(trailer string) []byte {
 	startxref := d.data.Len()
@@ -709,5 +723,450 @@ func TestSecurityNeverPanicsOnMalformedInputs(t *testing.T) {
 				_, _ = page.ExternalLinks(CropBox)
 			}
 		})
+	}
+}
+
+// documentWithHeads is a document of one page whose page object and resources object each stand
+// under heads `N 0 obj` with numbers of their own; the first is the one object writes.
+func documentWithHeads(heads int) []byte {
+	headRun := func(first int) string {
+		var run strings.Builder
+		for number := first; number < first+heads-1; number++ {
+			fmt.Fprintf(&run, "%d 0 obj ", number)
+		}
+		return run.String()
+	}
+	d := newTestDoc()
+	d.object(1, "<</Type /Catalog /Pages 2 0 R>>")
+	d.object(2, "<</Type /Pages /Kids [3 0 R] /Count 1>>")
+	d.object(3, headRun(30)+"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources 5 0 R >>")
+	d.stream(4, "<< /Length 4 >>", []byte("q Q"))
+	d.object(5, headRun(50)+"<< /ProcSet [/PDF] >>")
+	return d.finish("<< /Size 6 /Root 1 0 R >>")
+}
+
+// FPDI reads any number of `N G obj` heads around one value. The port reads as many as it lets
+// arrays and dictionaries nest.
+func TestHeadsAroundAValueAreReadUpToTheNestingLimit(t *testing.T) {
+	level := DefaultLimits().MaxNestedObjectDepth
+	read := func(heads int) error {
+		p, err := ParseBytes(documentWithHeads(heads))
+		if err != nil {
+			return err
+		}
+		r, err := NewReader(p)
+		if err != nil {
+			return err
+		}
+		page, err := r.Page(1)
+		if err != nil {
+			return err
+		}
+		_, _, err = page.Attribute("MediaBox", false)
+		return err
+	}
+	if err := read(level); err != nil {
+		t.Fatalf("%d heads: %v", level, err)
+	}
+	if err := read(level + 1); !errors.Is(err, ErrNestingDepthExceeded) {
+		t.Fatalf("%d heads: got %v, want ErrNestingDepthExceeded", level+1, err)
+	}
+
+	// A document inside the limit is written with all its heads.
+	doc, err := NewDocument()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := doc.SetSourceBytes(documentWithHeads(level)); err != nil {
+		t.Fatal(err)
+	}
+	tpl, err := doc.ImportPage(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := doc.AddPage(OrientationPortrait, PageSizeA4, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := doc.UseTemplate(tpl); err != nil {
+		t.Fatal(err)
+	}
+	out, err := doc.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if flat := strings.Join(strings.Fields(string(out)), ""); !strings.Contains(flat, "/ProcSet[/PDF]") {
+		t.Errorf("the resources of the page are missing from the output: %q", flat)
+	}
+}
+
+func TestAValueAtTheDeepestLevelIsReadAndWritten(t *testing.T) {
+	// The arrays of an entry of the page's resources lie two levels below the page's dictionary:
+	// the limit of 20 lets 18 of them stand around a value, whose own level is 20.
+	level := DefaultLimits().MaxNestedObjectDepth
+	nesting := level - 2
+	// document is a document whose page's resources hold arrays arrays around a value.
+	document := func(arrays int) []byte {
+		d := newTestDoc()
+		d.object(1, "<</Type /Catalog /Pages 2 0 R>>")
+		d.object(2, "<</Type /Pages /Kids [3 0 R] /Count 1>>")
+		d.object(3, fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /ProcSet %s1%s >> >>",
+			strings.Repeat("[", arrays), strings.Repeat("]", arrays)))
+		d.stream(4, "<< /Length 4 >>", []byte("q Q"))
+		return d.finish("<< /Size 5 /Root 1 0 R >>")
+	}
+	source := document(nesting)
+
+	doc, err := NewDocument()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := doc.SetSourceBytes(source); err != nil {
+		t.Fatal(err)
+	}
+	tpl, err := doc.ImportPage(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := doc.AddPage(OrientationPortrait, PageSizeA4, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := doc.UseTemplate(tpl); err != nil {
+		t.Fatal(err)
+	}
+	out, err := doc.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The value is written under its arrays, however the writer spaces them.
+	at := bytes.Index(out, []byte("/ProcSet"))
+	if at < 0 {
+		t.Fatal("the resources are not written")
+	}
+	rest := out[at+len("/ProcSet"):]
+	value := bytes.IndexByte(rest, '1')
+	if value < 0 {
+		t.Fatal("the deepest value is not written")
+	}
+	opens, closes := bytes.Count(rest[:value], []byte("[")), 0
+	for _, c := range rest[value+1:] {
+		if c == ']' {
+			closes++
+		} else if c != ' ' && c != '\n' && c != '\r' && c != '\t' {
+			break
+		}
+	}
+	if opens != nesting || closes != nesting {
+		t.Errorf("%d opening and %d closing arrays around the value; want %d each", opens, closes, nesting)
+	}
+
+	// One array more is refused: the page is not imported.
+	importPage := func(source []byte) error {
+		doc, err := NewDocument()
+		if err != nil {
+			return err
+		}
+		if _, err := doc.SetSourceBytes(source); err != nil {
+			return err
+		}
+		_, err = doc.ImportPage(1)
+		return err
+	}
+	if err := importPage(source); err != nil {
+		t.Fatalf("the arrays at the limit: %v", err)
+	}
+	if err := importPage(document(nesting + 1)); !errors.Is(err, ErrNestingDepthExceeded) {
+		t.Fatalf("one array more: got %v, want ErrNestingDepthExceeded", err)
+	}
+}
+
+// documentWithOpenStrings is a document of one page whose content names objects 10 to 10+count,
+// each of them a literal string that never closes, so that it reads on to the end of the document.
+func documentWithOpenStrings(count, tail int) []byte {
+	d := newTestDoc()
+	d.object(1, "<</Type /Catalog /Pages 2 0 R>>")
+	d.object(2, "<</Type /Pages /Kids [3 0 R] /Count 1>>")
+	var names strings.Builder
+	for object := 10; object < 10+count; object++ {
+		fmt.Fprintf(&names, "%d 0 R ", object)
+	}
+	d.object(3, fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents [%s] >>", names.String()))
+	for i := range count {
+		d.note(10+i, d.data.Len())
+		fmt.Fprintf(&d.data, "%d 0 obj (", 10+i)
+	}
+	d.data.Write(bytes.Repeat([]byte{'x'}, tail))
+	return d.finish(fmt.Sprintf("<< /Size %d /Root 1 0 R >>", 10+count))
+}
+
+// Each string covers about the whole document. A document may cover four times its size and
+// what it decoded, and 1 MiB more.
+func TestObjectsThatReadTheWholeDocumentAgainAndAgainAreRefused(t *testing.T) {
+	content := func(count int) ([]byte, error) {
+		p, err := ParseBytes(documentWithOpenStrings(count, 60_000))
+		if err != nil {
+			return nil, err
+		}
+		r, err := NewReader(p)
+		if err != nil {
+			return nil, err
+		}
+		page, err := r.Page(1)
+		if err != nil {
+			return nil, err
+		}
+		return page.ContentStream()
+	}
+	out, err := content(5)
+	if err != nil || len(out) != 0 {
+		t.Fatalf("five objects: %d bytes, %v; want an empty content stream", len(out), err)
+	}
+	if _, err := content(40); !errors.Is(err, ErrObjectCountExceeded) {
+		t.Fatalf("forty objects: got %v, want ErrObjectCountExceeded", err)
+	}
+}
+
+// 500 `z` make 2000 zero bytes, then `*` is no ASCII85 character. The page's content names the
+// stream twice, against a limit of 3000 bytes for all decoding.
+func TestADecoderThatFailsIsCountedWithWhatItMade(t *testing.T) {
+	data := append(bytes.Repeat([]byte{'z'}, 500), '*')
+	d := newTestDoc()
+	d.object(1, "<</Type /Catalog /Pages 2 0 R>>")
+	d.object(2, "<</Type /Pages /Kids [3 0 R] /Count 1>>")
+	d.object(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents [4 0 R 4 0 R] >>")
+	d.stream(4, "<< /Length 501 /Filter /ASCII85Decode >>", data)
+	source := d.finish("<< /Size 5 /Root 1 0 R >>")
+
+	p, err := ParseBytes(source, WithLimits(Limits{MaxTotalDecompressedBytes: 3000}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := pageOne(t, p)
+	if _, err := page.ContentStream(); !errors.Is(err, ErrDecompressedSizeExceeded) {
+		t.Fatalf("got %v, want ErrDecompressedSizeExceeded", err)
+	}
+}
+
+func TestAStreamWithoutAFilterIsCountedEachTimeTheContentNamesIt(t *testing.T) {
+	// 1000 bytes read six times, against a limit of 5000 bytes for all decoding.
+	d := newTestDoc()
+	d.object(1, "<</Type /Catalog /Pages 2 0 R>>")
+	d.object(2, "<</Type /Pages /Kids [3 0 R] /Count 1>>")
+	d.object(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents [4 0 R 4 0 R 4 0 R 4 0 R 4 0 R 4 0 R] >>")
+	d.stream(4, "<< /Length 1000 >>", bytes.Repeat([]byte{' '}, 1000))
+	source := d.finish("<< /Size 5 /Root 1 0 R >>")
+
+	p, err := ParseBytes(source, WithLimits(Limits{MaxTotalDecompressedBytes: 5000}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := pageOne(t, p)
+	if _, err := page.ContentStream(); !errors.Is(err, ErrDecompressedSizeExceeded) {
+		t.Fatalf("got %v, want ErrDecompressedSizeExceeded", err)
+	}
+}
+
+// The reader moves on from each subsection header to the next; it does not compare each one
+// with every header before it.
+func TestATableWithManyEmptySubsectionsIsRead(t *testing.T) {
+	d := newTestDoc()
+	d.object(1, "<</Type /Catalog /Pages 2 0 R>>")
+	d.object(2, "<</Type /Pages /Kids [3 0 R] /Count 1>>")
+	d.object(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>")
+	d.stream(4, "<< /Length 4 >>", []byte("q Q"))
+	source := d.finish("<< /Size 5 /Root 1 0 R >>")
+	table := bytes.Index(source, []byte("xref\n"))
+	withEmpty := append([]byte{}, source[:table+len("xref\n")]...)
+	withEmpty = append(withEmpty, bytes.Repeat([]byte("0 0\n"), 20_000)...)
+	withEmpty = append(withEmpty, source[table+len("xref\n"):]...)
+
+	p, err := ParseBytes(withEmpty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := NewReader(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count, err := r.PageCount(); err != nil || count != 1 {
+		t.Fatalf("page count %d, %v; want 1", count, err)
+	}
+	page, err := r.Page(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := page.ContentStream()
+	if err != nil || string(content) != "q Q\n" {
+		t.Fatalf("content %q, %v; want \"q Q\\n\"", content, err)
+	}
+}
+
+// 1000 objects, each a reference to the next, and a page whose content names the first of them
+// 1001 times: 1000 steps for each name, and a limit of 1,000,000 steps for a document.
+func TestAChainOfReferencesFollowedAgainAndAgainIsRefused(t *testing.T) {
+	const chain = 1000
+	const names = 1001
+	d := newTestDoc()
+	d.object(1, "<</Type /Catalog /Pages 2 0 R>>")
+	d.object(2, "<</Type /Pages /Kids [3 0 R] /Count 1>>")
+	d.object(3, fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents [%s] >>",
+		strings.TrimSpace(strings.Repeat("10 0 R ", names))))
+	for i := range chain {
+		d.object(10+i, fmt.Sprintf("%d 0 R", 11+i))
+	}
+	d.object(10+chain, "null")
+	source := d.finish(fmt.Sprintf("<< /Size %d /Root 1 0 R >>", 11+chain))
+
+	p, err := ParseBytes(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := NewReader(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := r.Page(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Parser().ReadCost().ChainSteps != 0 {
+		t.Fatalf("%d chain steps before the content is read; want 0", r.Parser().ReadCost().ChainSteps)
+	}
+	if _, err := page.ContentStream(); !errors.Is(err, ErrObjectCountExceeded) {
+		t.Fatalf("got %v, want ErrObjectCountExceeded", err)
+	}
+	if r.Parser().ReadCost().ChainSteps <= MaxChainSteps {
+		t.Fatalf("%d chain steps at the refusal; want more than %d", r.Parser().ReadCost().ChainSteps, MaxChainSteps)
+	}
+}
+
+// 2000 pages whose parents form one chain. A page without a media box of its own walks the
+// chain up to the root, and beyond the 64th node every node is a step.
+func TestALongParentChainWalkedForEveryPageIsRefused(t *testing.T) {
+	const pages = 2000
+	d := newTestDoc()
+	d.object(1, "<</Type /Catalog /Pages 2 0 R>>")
+	d.object(2, fmt.Sprintf("<< /Type /Pages /Count %d /MediaBox [0 0 200 200] /Kids [%s] >>",
+		pages, kidsOf(pages)))
+	for i := range pages {
+		d.object(10+i, fmt.Sprintf("<< /Type /Page /Parent %d 0 R >>", 10+pages+i))
+		parent := 2
+		if i+1 < pages {
+			parent = 10 + pages + i + 1
+		}
+		d.object(10+pages+i, fmt.Sprintf("<< /Parent %d 0 R >>", parent))
+	}
+	source := d.finish(fmt.Sprintf("<< /Size %d /Root 1 0 R >>", 10+2*pages))
+
+	p, err := ParseBytes(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := NewReader(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stepsAtRefusal := int64(0)
+	for number := 1; number <= pages; number++ {
+		page, err := r.Page(number)
+		if err != nil {
+			t.Fatalf("page %d: %v", number, err)
+		}
+		_, _, err = page.Attribute("MediaBox", true)
+		switch {
+		case err == nil:
+		case errors.Is(err, ErrObjectCountExceeded):
+			stepsAtRefusal = r.Parser().ReadCost().ChainSteps
+		default:
+			t.Fatalf("page %d: %v", number, err)
+		}
+		if stepsAtRefusal > 0 {
+			break
+		}
+	}
+	if stepsAtRefusal <= MaxChainSteps {
+		t.Fatalf("%d chain steps at the refusal; want more than %d", stepsAtRefusal, MaxChainSteps)
+	}
+}
+
+// kidsOf is the reference list of pages 10 to 10+count.
+func kidsOf(count int) string {
+	var kids strings.Builder
+	for n := 10; n < 10+count; n++ {
+		fmt.Fprintf(&kids, "%d 0 R ", n)
+	}
+	return kids.String()
+}
+
+// documentWithLinks is a document of one page with links links that all name the annotation
+// object 5, whose dictionary ends with annotation.
+func documentWithLinks(links int, annotation string) []byte {
+	d := newTestDoc()
+	d.object(1, "<</Type /Catalog /Pages 2 0 R>>")
+	d.object(2, "<</Type /Pages /Kids [3 0 R] /Count 1>>")
+	d.object(3, fmt.Sprintf(
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [%s] >>",
+		strings.TrimSpace(strings.Repeat("5 0 R ", links))))
+	d.stream(4, "<< /Length 4 >>", []byte("q Q"))
+	d.object(5, fmt.Sprintf(
+		"<< /Type /Annot /Subtype /Link /Rect [10 10 190 40] /A << /S /URI /URI (https://example.org) >> %s >>", annotation))
+	return d.finish("<< /Size 6 /Root 1 0 R >>")
+}
+
+func TestLinksWithManyValuesAreRefused(t *testing.T) {
+	// One link holds 40,000 border numbers, 26 links more than the 1,000,000 values a document may hold.
+	border := fmt.Sprintf("/Border [%s]", strings.TrimSpace(strings.Repeat("1 0 ", 20_000)))
+	p, err := ParseBytes(documentWithLinks(26, border))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := pageOne(t, p)
+	if _, err := page.ExternalLinks(CropBox); !errors.Is(err, ErrObjectCountExceeded) {
+		t.Fatalf("got %v, want ErrObjectCountExceeded", err)
+	}
+}
+
+func TestLinksCountTheirAddressesWhileTheyAreRead(t *testing.T) {
+	// 30 links that each hold an address of 1000 bytes, against 10,000 bytes held for the output.
+	uri := fmt.Sprintf("/A << /S /URI /URI (https://example.org/%s) >>", strings.Repeat("x", 1000))
+	p, err := ParseBytes(documentWithLinks(30, uri), WithLimits(Limits{MaxOutputBytes: 10_000}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := pageOne(t, p)
+	if _, err := page.ExternalLinks(CropBox); !errors.Is(err, ErrOutputSizeExceeded) {
+		t.Fatalf("got %v, want ErrOutputSizeExceeded", err)
+	}
+}
+
+func TestAStringInTheOutputCountsTowardItsSizeLimit(t *testing.T) {
+	// The page's resources hold a string of 30,000 bytes, against an output of at most 20,000.
+	d := newTestDoc()
+	d.object(1, "<</Type /Catalog /Pages 2 0 R>>")
+	d.object(2, "<</Type /Pages /Kids [3 0 R] /Count 1>>")
+	d.object(3, fmt.Sprintf(
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Note (%s) >> >>",
+		strings.Repeat("x", 30_000)))
+	d.stream(4, "<< /Length 4 >>", []byte("q Q"))
+	source := d.finish("<< /Size 5 /Root 1 0 R >>")
+
+	doc, err := NewDocument(WithLimits(Limits{MaxOutputBytes: 20_000}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := doc.SetSourceBytes(source); err != nil {
+		t.Fatal(err)
+	}
+	tpl, err := doc.ImportPage(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := doc.AddPage(OrientationPortrait, PageSizeA4, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := doc.UseTemplate(tpl); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := doc.Output(); !errors.Is(err, ErrOutputSizeExceeded) {
+		t.Fatalf("got %v, want ErrOutputSizeExceeded", err)
 	}
 }
