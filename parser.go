@@ -457,8 +457,12 @@ func (p *Parser) loadIndirectObjectInner(objNum int, active map[int]bool, forLen
 	// FPDI turns a type error here, the data ending inside the object included, into "not found
 	// at location" (CrossReference::getIndirectObject).
 	value, ok, err := readValue(tok, p.limits, resolve, 0, &count)
-	// An object counts with every byte its reading covered, also when it failed.
+	// An object counts with every byte its reading covered, also when it failed. A failed read
+	// is not kept, so a document can name the object again and again.
 	p.cover(tok.reader.pos - absOffset)
+	if err := p.checkReadCost(); err != nil {
+		return nil, err
+	}
 	if err != nil {
 		if isTypeError(err) || isParserError(err) {
 			return nil, notFound(strconv.Itoa(offset))
@@ -536,15 +540,16 @@ func (p *Parser) readFromObjectStream(expectedObjNum, objStmNum, index int, acti
 	tok.reader.seek(start)
 	count := 0
 	value, ok, err := readValue(tok, p.limits, noLength, 0, &count)
+	// An object counts with every byte its reading covered, also when it failed.
 	p.cover(tok.reader.pos - start)
+	if err := p.checkReadCost(); err != nil {
+		return nil, err
+	}
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
 		return nil, xrefMsg("unexpected EOF reading object %d from ObjStm %d", expectedObjNum, objStmNum)
-	}
-	if err := p.checkReadCost(); err != nil {
-		return nil, err
 	}
 	return &IndirectObject{ObjectNumber: expectedObjNum, Value: value}, nil
 }

@@ -925,6 +925,41 @@ func TestObjectsThatReadTheWholeDocumentAgainAndAgainAreRefused(t *testing.T) {
 	}
 }
 
+// documentWithUnreadableObject is a document of one page whose annotations name object 10 names
+// times. The object is an array that never closes, so that reading it fails at the end of the
+// document.
+func documentWithUnreadableObject(names, tail int) []byte {
+	d := newTestDoc()
+	d.object(1, "<</Type /Catalog /Pages 2 0 R>>")
+	d.object(2, "<</Type /Pages /Kids [3 0 R] /Count 1>>")
+	d.object(3, fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [%s] >>",
+		strings.TrimSpace(strings.Repeat("10 0 R ", names))))
+	d.note(10, d.data.Len())
+	d.data.WriteString("10 0 obj [")
+	d.data.Write(bytes.Repeat([]byte{'x'}, tail))
+	return d.finish("<< /Size 11 /Root 1 0 R >>")
+}
+
+func TestAnObjectThatCannotBeReadIsCountedEachTimeItIsNamed(t *testing.T) {
+	// A link that cannot be read is left out, and a read that failed is not kept: every name
+	// reads the object again, up to the end of the document. A document may cover four times
+	// its size and 1 MiB more.
+	links := func(names int) (int, error) {
+		p, err := ParseBytes(documentWithUnreadableObject(names, 60_000))
+		if err != nil {
+			return 0, err
+		}
+		found, err := pageOne(t, p).ExternalLinks(CropBox)
+		return len(found), err
+	}
+	if count, err := links(5); err != nil || count != 0 {
+		t.Fatalf("five names: %d links, %v; want none and no error", count, err)
+	}
+	if _, err := links(40); !errors.Is(err, ErrObjectCountExceeded) {
+		t.Fatalf("forty names: got %v, want ErrObjectCountExceeded", err)
+	}
+}
+
 // 500 `z` make 2000 zero bytes, then `*` is no ASCII85 character. The page's content names the
 // stream twice, against a limit of 3000 bytes for all decoding.
 func TestADecoderThatFailsIsCountedWithWhatItMade(t *testing.T) {
