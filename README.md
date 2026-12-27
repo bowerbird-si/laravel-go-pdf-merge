@@ -1,14 +1,12 @@
 # laravel-go-pdf-merge
 
 <!-- kit:badges -->
-[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-go-pdf-merge/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-go-pdf-merge/actions/workflows/ci.yml) [![status: pre-release](https://img.shields.io/badge/status-pre--release-orange?style=flat)](#status-and-licence) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](https://oss.bowerbird.si/go-pdf-merge/) [![PHP parity: full](https://img.shields.io/badge/parity-full%20%C2%B7%2069%20fixtures-brightgreen?style=flat&logo=php)](#php-parity) [![Go 1.27](https://img.shields.io/badge/Go-1.27-blue?style=flat&logo=go)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE) [![Discord](https://img.shields.io/badge/community-Discord-5865F2?style=flat&logo=discord)](https://bowerbird.si/community)
+[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-go-pdf-merge/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-go-pdf-merge/actions/workflows/ci.yml) [![status: alpha](https://img.shields.io/badge/status-alpha-orange?style=flat)](#status-and-licence) [![Go reference](https://img.shields.io/badge/pkg.go.dev-reference-blue?style=flat&logo=go)](https://pkg.go.dev/github.com/bowerbird-si/laravel-go-pdf-merge) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](https://oss.bowerbird.si/go-pdf-merge/) [![PHP parity: full](https://img.shields.io/badge/parity-full%20%C2%B7%2069%20fixtures-brightgreen?style=flat&logo=php)](#php-parity) [![Go 1.27](https://img.shields.io/badge/Go-1.27-blue?style=flat&logo=go)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE) [![Discord](https://img.shields.io/badge/community-Discord-5865F2?style=flat&logo=discord)](https://bowerbird.si/community)
 <!-- /kit:badges -->
 
 Go port of [`setasign/fpdi`](https://github.com/Setasign/FPDI) and [`webklex/laravel-pdfmerger`](https://github.com/Webklex/laravel-pdfmerger): parse existing PDFs, import pages as reusable Form XObject templates, and merge PDF documents for Laravel for Go.
 
 The root `pdfmerge` package depends only on the Go standard library and enforces bounded security limits for untrusted PDF input. The `laravelpdfmerge` subpackage integrates with Laravel for Go (`go.laravel.com` v0.7.0) for service registration, multipart uploads, storage disks, and HTTP PDF responses.
-
-**Status:** in development, not released yet.
 
 ## Quick start
 
