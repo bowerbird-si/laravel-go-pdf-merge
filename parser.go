@@ -67,7 +67,7 @@ type Parser struct {
 // ReadCost is what reading a document took so far ([Parser.ReadCost]).
 type ReadCost struct {
 	// BytesCovered is the number of bytes that reads and searches covered. An honest document
-	// reads each of its bytes about once.
+	// reads each of its bytes once or twice.
 	BytesCovered int64
 	// BytesDecoded is the number of bytes that decoding streams produced.
 	BytesDecoded int64
@@ -217,7 +217,7 @@ func (p *Parser) takePassedLimit() error {
 }
 
 // checkBytesCovered refuses the document once reading it covered more bytes than an honest one
-// needs, each of its bytes about once. A document may cover four times its size and what it
+// needs, each of its bytes once or twice. A document may cover four times its size and what it
 // decoded, and 1 MiB more. FPDI has no such limit.
 func checkBytesCovered(covered int64, inputBytes int, decodedBytes int64) error {
 	total := saturatingAdd(inputBytes, int(min(decodedBytes, int64(maxInt))))
