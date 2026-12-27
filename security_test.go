@@ -1086,6 +1086,149 @@ func TestTablesThatScanOnPastTheirTrailerAreRefused(t *testing.T) {
 	}
 }
 
+// coveredLimit is the limit on the bytes a document may cover: four times its size and what it
+// decoded, and 1 MiB more.
+func coveredLimit(size int, decoded int64) float64 {
+	return float64(4*(int64(size)+decoded) + 1<<20)
+}
+
+// documentWithStreams is a document of one page whose content is streams streams with streamDict
+// for their dictionary and `q Q` for their bytes. With lengthObject, that is the body of object
+// 500, for a /Length that names another object.
+func documentWithStreams(streams int, streamDict, lengthObject string) []byte {
+	d := newTestDoc()
+	d.object(1, "<</Type /Catalog /Pages 2 0 R>>")
+	d.object(2, "<</Type /Pages /Kids [3 0 R] /Count 1>>")
+	names := make([]string, streams)
+	for i := range names {
+		names[i] = fmt.Sprintf("%d 0 R", 10+i)
+	}
+	d.object(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents ["+strings.Join(names, " ")+"] >>")
+	for stream := 0; stream < streams; stream++ {
+		d.stream(10+stream, streamDict, []byte("q Q"))
+	}
+	if lengthObject != "" {
+		d.object(500, lengthObject)
+	}
+	return d.finish("<< /Size 501 /Root 1 0 R >>")
+}
+
+// assertStreamsAreRead reads the content of the page of a document of 300 streams: all of them
+// are in it, and reading the document took well under a quarter of the bytes it may cover.
+func assertStreamsAreRead(t *testing.T, source []byte) {
+	t.Helper()
+	size := len(source)
+	p, err := ParseBytes(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := pageOne(t, p).ContentStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := bytes.Count(content, []byte("q")); got != 300 {
+		t.Fatalf("got %d streams in the content, want 300", got)
+	}
+	cost := p.ReadCost()
+	share := float64(cost.BytesCovered) / coveredLimit(size, cost.BytesDecoded)
+	if share >= 0.25 {
+		t.Fatalf("covered %.3f of the limit, want under a quarter", share)
+	}
+}
+
+func TestStreamsWithoutALengthAreRead(t *testing.T) {
+	// Each stream ends at its own `endstream`, a few bytes on. A search counts what it went
+	// over, up to its hit, so the document takes well under a quarter of what it may cover.
+	assertStreamsAreRead(t, documentWithStreams(300, "<<>>", ""))
+}
+
+func TestAWrongLengthIsRead(t *testing.T) {
+	// The two bytes the streams name are followed by no `endstream`; each stream is read up to
+	// its own.
+	assertStreamsAreRead(t, documentWithStreams(300, "<< /Length 2 >>", ""))
+}
+
+func TestALengthThatNamesAWrongNumberIsRead(t *testing.T) {
+	assertStreamsAreRead(t, documentWithStreams(300, "<< /Length 500 0 R >>", "1"))
+}
+
+type testObject struct {
+	num  int
+	body string
+}
+
+// addUpdate appends an incremental update to out: the objects, then a table for them with
+// entries of entryBytes bytes to a line, a trailer whose /Prev names prev, and startxref. It
+// gives the document and where the table starts.
+func addUpdate(out []byte, objects []testObject, entryBytes, prev, size int) ([]byte, int) {
+	var offsets [][2]int
+	for _, object := range objects {
+		offsets = append(offsets, [2]int{object.num, len(out)})
+		out = append(out, fmt.Sprintf("%d 0 obj\n%s\nendobj\n", object.num, object.body)...)
+	}
+	table := len(out)
+	out = append(out, fmt.Sprintf("xref\n%d %d\n", objects[0].num, len(objects))...)
+	for _, offset := range offsets {
+		entry := fmt.Sprintf("%010d 00000 n", offset[1])
+		for len(entry)+1 < entryBytes {
+			entry += " "
+		}
+		out = append(out, entry+"\n"...)
+	}
+	out = append(out, fmt.Sprintf("trailer\n<< /Size %d /Root 1 0 R /Prev %d >>\nstartxref\n%d\n%%%%EOF\n", size, prev, table)...)
+	return out, table
+}
+
+// documentWithUpdates is a document of one page with updates incremental updates after its
+// table, each with one object, a string of 200 bytes. The entries of their tables are entryBytes
+// bytes to a line. It gives the document and the number of its last object.
+func documentWithUpdates(updates, entryBytes int) ([]byte, int) {
+	d := newTestDoc()
+	d.object(1, "<</Type /Catalog /Pages 2 0 R>>")
+	d.object(2, "<</Type /Pages /Kids [3 0 R] /Count 1>>")
+	d.object(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>")
+	d.stream(4, "<< /Length 4 >>", []byte("q Q"))
+	main := d.data.Len()
+	out := d.finish("<< /Size 5 /Root 1 0 R >>")
+	prev := main
+	for update := 0; update < updates; update++ {
+		body := "(" + strings.Repeat("x", 200) + ")"
+		out, prev = addUpdate(out, []testObject{{5 + update, body}}, entryBytes, prev, 6+update)
+	}
+	return out, 5 + updates - 1
+}
+
+func TestTablesInLinesAreRead(t *testing.T) {
+	// Each table is looked through for its trailer from its own start. The entries are not 20
+	// bytes to a line, so the table is read line by line.
+	source, last := documentWithUpdates(400, 19)
+	size := len(source)
+	p, err := ParseBytes(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := NewReader(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count, err := r.PageCount(); err != nil || count != 1 {
+		t.Fatalf("got %d pages, %v; want 1", count, err)
+	}
+	// The chain of tables reaches the oldest update.
+	oldest, err := p.Resolve(IndirectRef{ObjectNumber: last})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if str, ok := oldest.(String); !ok || len(str.Value) != 200 {
+		t.Fatalf("got %T of the oldest update, want a string of 200 bytes", oldest)
+	}
+	cost := p.ReadCost()
+	share := float64(cost.BytesCovered) / coveredLimit(size, cost.BytesDecoded)
+	if share >= 0.25 {
+		t.Fatalf("covered %.3f of the limit, want under a quarter", share)
+	}
+}
+
 // 1000 objects, each a reference to the next, and a page whose content names the first of them
 // 1001 times: 1000 steps for each name, and a limit of 1,000,000 steps for a document.
 func TestAChainOfReferencesFollowedAgainAndAgainIsRefused(t *testing.T) {

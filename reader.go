@@ -590,6 +590,10 @@ func (pg *Page) ContentStream() ([]byte, error) {
 		var parts [][]byte
 		totalBytes := 0
 		for _, item := range value.Items {
+			// A reference takes at least four bytes in the document.
+			if err := pg.parser.chargeCovered(4); err != nil {
+				return nil, err
+			}
 			resolved, err := pg.parser.resolveNode(item)
 			if err != nil {
 				return nil, err
@@ -653,13 +657,17 @@ func (pg *Page) ExternalLinks(box PageBox) ([]ExternalLink, error) {
 
 	var links []ExternalLink
 	for _, entry := range entries.Items {
+		// A reference takes at least four bytes in the document.
+		if err := pg.parser.chargeCovered(4); err != nil {
+			return nil, err
+		}
 		if link, ok := pg.externalLink(entry, box); ok {
 			links = append(links, link)
 		}
-	}
-	// A limit passed while a link was left out is the error.
-	if err := pg.parser.takePassedLimit(); err != nil {
-		return nil, err
+		// A link that cannot be read is left out; a limit ends the reading at once.
+		if err := pg.parser.takePassedLimit(); err != nil {
+			return nil, err
+		}
 	}
 	return links, nil
 }
@@ -737,6 +745,10 @@ func (pg *Page) externalLink(entry Value, box PageBox) (ExternalLink, bool) {
 	case String:
 		uriBytes = []byte(UnescapeString(uri.Value))
 	case HexString:
+		// The address is charged before it is decoded.
+		if err := parser.chargeCovered(len(uri.Value)); err != nil {
+			return none(err)
+		}
 		uriBytes, _ = phpHex2Bin(uri.Value)
 		if uriBytes == nil {
 			return ExternalLink{}, false
@@ -830,7 +842,11 @@ func (pg *Page) externalLink(entry Value, box PageBox) (ExternalLink, bool) {
 		}
 	}
 
-	// The entries FPDI does not carry over are removed, then the rest is flattened.
+	// The entries FPDI does not carry over are removed, then the rest is flattened. The dictionary
+	// is gone over for that, entry by entry.
+	if err := parser.chargeCovered(4 * len(annot.Entries)); err != nil {
+		return none(err)
+	}
 	extra := annot.Clone()
 	for _, drop := range []string{
 		"P", "NM", "AP", "AS", "Type", "Subtype", "Rect", "A",

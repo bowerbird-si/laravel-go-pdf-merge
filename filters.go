@@ -581,7 +581,10 @@ func absInt(x int) int {
 // entry is skipped. Charges what the filters produce to decodedBytes, the count a parser keeps of
 // everything it decoded in one document against Limits.MaxTotalDecompressedBytes: what a decoder
 // made before it failed, and the bytes of a stream that has no filter and is copied as it is.
-func decodeStreamFilters(raw []byte, dict *Dictionary, limits Limits, decodedBytes *int64) ([]byte, error) {
+//
+// Every filter also charges the bytes it reads to the bytes the document covered, before it runs
+// and whatever it makes: the first one only when the raw bytes were read before.
+func decodeStreamFilters(raw []byte, dict *Dictionary, limits Limits, decodedBytes *int64, cost decodeCost) ([]byte, error) {
 	// The filters by position: FPDI skips an entry that is no name, but counts it when it pairs
 	// the filters with their /DecodeParms.
 	var filters []*Name
@@ -638,6 +641,13 @@ func decodeStreamFilters(raw []byte, dict *Dictionary, limits Limits, decodedByt
 		}
 		next := current
 		produced := false
+		// The `Crypt` filter leaves its bytes as they are and reads none. A filter charges what
+		// it reads before it runs, so that a decoder that fails is counted too.
+		if filter.Value != "Crypt" && cost.p != nil && (current != nil || cost.rawReadBefore) {
+			if err := cost.p.chargeCovered(len(input)); err != nil {
+				return nil, err
+			}
+		}
 		switch name := filter.Value; name {
 		case "FlateDecode", "Fl":
 			decoded, err := decodeFlateCounted(input, maxBytes, decodedBytes)
@@ -709,6 +719,14 @@ func decodeStreamFilters(raw []byte, dict *Dictionary, limits Limits, decodedByt
 		return bytes.Clone(raw), nil
 	}
 	return current, nil
+}
+
+// decodeCost is what decoding one stream adds to the bytes its document covered: the parser
+// whose count that is, nil for a stream outside a document, and whether the raw bytes were read
+// once before. The span of their object covered that read, so only a later one is charged.
+type decodeCost struct {
+	p             *Parser
+	rawReadBefore bool
 }
 
 // copyRawStream is a stream without a filter as it is, charged to the document's total: it is

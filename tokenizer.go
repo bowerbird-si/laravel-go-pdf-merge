@@ -97,10 +97,11 @@ type scanOutcome struct {
 
 // scanMemo remembers the outcome of the last search for a keyword.
 //
-// A search covers everything from its start to the first hit or to the end of the document.
-// A later search that starts at or after that start, and before its hit, needs no scan; one
-// that starts earlier only scans what lies before it. Without this, a document whose streams
-// lack `endstream` would be scanned to its end once per stream. The memo belongs to one document.
+// A search covers everything from its start to the end of its first hit, or to the end of the
+// document when there is none. A later search that starts at or after that start, and before its
+// hit, needs no scan; one that starts earlier only scans what lies before it. Without this, a
+// document whose streams lack `endstream` would be scanned to its end once per stream. The memo
+// belongs to one document.
 type scanMemo struct {
 	last *scanOutcome
 	// The count of the bytes covered of the document, shared with the memos of its other buffers.
@@ -125,7 +126,7 @@ func (m *scanMemo) find(data []byte, start int, needle []byte) (int, bool) {
 		case !last.hit:
 			// Nothing was found from `from` on, so only what lies before it is left to scan.
 			at, ok := findSubslice(data[start:last.from], needle)
-			m.cover(last.from - start)
+			m.cover(searched(ok, at, len(needle), last.from-start))
 			if ok {
 				at += start
 				m.last = &scanOutcome{from: start, found: at, hit: true}
@@ -134,12 +135,21 @@ func (m *scanMemo) find(data []byte, start int, needle []byte) (int, bool) {
 		}
 	}
 	at, ok := findSubslice(data[start:], needle)
-	m.cover(len(data) - start)
+	m.cover(searched(ok, at, len(needle), len(data)-start))
 	if ok {
 		at += start
 	}
 	m.last = &scanOutcome{from: start, found: at, hit: ok}
 	return at, ok
+}
+
+// searched is what a search went over: from its start to the end of its hit, at is the hit's
+// position counted from the start, or to until when there is none.
+func searched(found bool, at, needle, until int) int {
+	if found {
+		return min(at+needle, until)
+	}
+	return until
 }
 
 // lengthResolver gives the length a stream's dictionary declares, as PdfStream::getStream
@@ -227,6 +237,37 @@ func (t *tokenizer) nextToken() (string, bool) {
 		}
 		return string(t.reader.data[start:t.reader.pos]), true
 	}
+}
+
+// takeKeyword reports whether word stands at the cursor as a token of nextToken would give it:
+// after white space and comments, and ended by white space, a delimiter or the end of the data.
+// The cursor moves past it when it does. What was skipped to find it is counted, so that a
+// keyword need not be read as a token, which can be as long as the rest of the data.
+func (t *tokenizer) takeKeyword(word string) bool {
+	r := t.reader
+	start := r.pos
+	for r.pos < len(r.data) {
+		b := r.data[r.pos]
+		if isPDFWhitespace(b) {
+			r.pos++
+		} else if b == '%' {
+			// A comment is skipped with a line read of at most 1024 bytes, as nextToken does.
+			r.pos++
+			r.readLineMax(1024)
+		} else {
+			break
+		}
+	}
+	t.scans.cover(r.pos - start)
+	rest := r.data[r.pos:]
+	if !bytes.HasPrefix(rest, []byte(word)) {
+		return false
+	}
+	if after := len(word); after < len(rest) && !isPDFWhitespace(rest[after]) && !isPDFDelimiter(rest[after]) {
+		return false
+	}
+	r.pos += len(word)
+	return true
 }
 
 // readValue reads the next PDF value.
@@ -680,9 +721,11 @@ func parseStream(tok *tokenizer, dict *Dictionary, limits Limits, resolve length
 	}
 	if hasLength && length > 0 && int64(length) <= limits.MaxInputBytes && streamStart+length <= len(data) {
 		// The declared length is used only when `endstream` follows it (PdfStream::getStream).
+		// Nine bytes after the white space say whether it does; a token read there can be as
+		// long as the rest of the document.
 		check := &tokenizer{reader: newByteReader(data), scans: tok.scans, parser: tok.parser}
 		check.reader.seek(streamStart + length)
-		if next, ok := check.nextToken(); ok && next == "endstream" {
+		if check.takeKeyword("endstream") {
 			r.seek(check.reader.pos)
 			return &Stream{Dict: dict, raw: data[streamStart : streamStart+length], parser: tok.parser}, nil
 		}

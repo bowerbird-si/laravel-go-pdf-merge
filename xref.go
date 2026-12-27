@@ -134,7 +134,16 @@ func parseCrossReference(p *Parser, fileHeaderOffset int) (*crossReference, erro
 		stmValue, hasStm := section.trailer.Lookup("XRefStm")
 		if stmOffset, found, _ := xrefPosition(stmValue, len(data)); hasStm && found && !readStreams[stmOffset] {
 			readStreams[stmOffset] = true
-			if stmSection, failure := readXrefSection(p, saturatingAdd(stmOffset, xref.effectiveHeaderOffset), &totalEntriesSeen, p.newScanMemo()); failure == nil {
+			stmSection, failure := readXrefSection(p, saturatingAdd(stmOffset, xref.effectiveHeaderOffset), &totalEntriesSeen, p.newScanMemo())
+			// What reading it covered counts, and a limit is the error of the document.
+			if err := p.checkReadCost(); err != nil {
+				return nil, err
+			}
+			if failure != nil {
+				if isLimitError(failure.err) {
+					return nil, failure.err
+				}
+			} else {
 				for i := len(stmSection.entries) - 1; i >= 0; i-- {
 					hybridEntries = append(hybridEntries, stmSection.entries[i])
 				}
@@ -308,7 +317,10 @@ func readXrefSection(p *Parser, offset int, totalEntriesSeen *int, trailerScan *
 		return nil, incorrectType("nothing to read")
 	}
 
-	tok := p.tokenizerAt(offset)
+	// The head of the section is read with the memo of the chain, so that what it covers counts
+	// with it.
+	tok := &tokenizer{reader: newByteReader(data), scans: trailerScan, parser: p}
+	tok.reader.seek(offset)
 	count := 0
 	// PHP reads the length of a stream only when it uses the stream, so an indirect /Length is
 	// not resolved here either.
@@ -734,13 +746,21 @@ func phpTrim(b []byte) []byte {
 }
 
 // parseTrailerDict reads the `trailer` keyword and the trailer dictionary
-// (AbstractReader::readTrailer in PHP).
+// (AbstractReader::readTrailer in PHP). The bytes the reading went over count towards the bytes
+// the document may cover, wherever the trailer was found and whatever came of it: the caller
+// checks the limit when this returns.
 func parseTrailerDict(p *Parser, pos int) (*Dictionary, *xrefFailure) {
+	tok := &tokenizer{reader: newByteReader(p.data), scans: p.newScanMemo(), parser: p}
+	tok.reader.seek(pos)
+	dict, failure := readTrailerDict(p, tok)
+	p.cover(tok.reader.pos - pos)
+	return dict, failure
+}
+
+func readTrailerDict(p *Parser, tok *tokenizer) (*Dictionary, *xrefFailure) {
 	unexpectedEnd := func(what string) *xrefFailure {
 		return xrefError(xrefMsg("unexpected end of cross reference: %s", what))
 	}
-	tok := &tokenizer{reader: newByteReader(p.data), scans: p.newScanMemo(), parser: p}
-	tok.reader.seek(pos)
 	keyword, ok := tok.nextToken()
 	if !ok {
 		return nil, unexpectedEnd(`"trailer" keyword expected, got an invalid object type`)
@@ -771,8 +791,13 @@ func parseTrailerDict(p *Parser, pos int) (*Dictionary, *xrefFailure) {
 //
 // /Size and the counts in /Index are upper bounds: the entries stop where the data does.
 func parseXrefStream(dict *Dictionary, rawStream []byte, p *Parser, totalEntriesSeen *int) (*xrefSection, error) {
-	decoded, err := decodeStreamFilters(rawStream, dict, p.limits, &p.decodedBytes)
+	decoded, err := decodeStreamFilters(rawStream, dict, p.limits, &p.decodedBytes, decodeCost{p: p})
 	if err != nil {
+		return nil, err
+	}
+	// The stream's own bytes were covered once, with the span of its object: the reading of
+	// the head. Its decoder charged what it read on top.
+	if err := p.checkReadCost(); err != nil {
 		return nil, err
 	}
 

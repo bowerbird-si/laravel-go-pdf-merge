@@ -159,6 +159,13 @@ func (p *Parser) cover(bytes int) {
 	p.covered += int64(bytes)
 }
 
+// chargeCovered counts bytes that a read went over without the tokenizer moving, a filter's
+// input or the values a loop looked at, and refuses the document once the count passes its limit.
+func (p *Parser) chargeCovered(bytes int) error {
+	p.cover(bytes)
+	return p.checkReadCost()
+}
+
 // checkReadCost refuses the document once reading it covered more bytes than
 // checkBytesCovered allows.
 func (p *Parser) checkReadCost() error {
@@ -835,7 +842,11 @@ func (p *Parser) decodeStream(stream *Stream) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return decodeStreamFilters(raw, stream.Dict, p.limits, &p.decodedBytes)
+	// A document that decoded more than it may decodes nothing more.
+	if err := checkDecodedTotal(p.decodedBytes, p.limits); err != nil {
+		return nil, err
+	}
+	return decodeStreamFilters(raw, stream.Dict, p.limits, &p.decodedBytes, decodeCost{p: p, rawReadBefore: stream.noteDecode()})
 }
 
 // unfilterStream decodes a stream by applying the /Filter and /DecodeParms its dictionary names

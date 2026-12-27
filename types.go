@@ -435,6 +435,16 @@ type Stream struct {
 	unextractable bool
 	// The parser the stream was read by, for its limits and its count of decoded bytes.
 	parser *Parser
+	// How many times the bytes were decoded so far; a limit counts on from the second time.
+	decodes int
+}
+
+// noteDecode notes that the bytes are about to be decoded once more, and tells whether they were
+// decoded before.
+func (s *Stream) noteDecode() bool {
+	before := s.decodes
+	s.decodes++
+	return before > 0
 }
 
 func (*Stream) pdfValue() {}
@@ -470,11 +480,17 @@ func (s *Stream) UnfilteredBytes() ([]byte, error) {
 	}
 	limits := DefaultLimits()
 	budget := int64(0)
+	cost := decodeCost{}
 	if s.parser != nil {
 		limits = s.parser.limits
 		budget = s.parser.decodedBytes
+		// A document that decoded more than it may decodes nothing more.
+		if err := checkDecodedTotal(budget, limits); err != nil {
+			return nil, err
+		}
+		cost = decodeCost{p: s.parser, rawReadBefore: s.noteDecode()}
 	}
-	decoded, err := decodeStreamFilters(raw, s.Dict, limits, &budget)
+	decoded, err := decodeStreamFilters(raw, s.Dict, limits, &budget, cost)
 	if s.parser != nil {
 		s.parser.decodedBytes = budget
 	}
