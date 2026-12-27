@@ -423,12 +423,18 @@ func readFixedXrefTable(p *Parser, startPos int) (*xrefSection, *xrefFailure) {
 	trailerPos := startPos
 	lastLineStart := -1
 	validityChecked := false
+	// What ends the reading with an error: it is answered once the lines read are counted.
+	var failure *xrefFailure
+	// How far the reader came, also when it goes back for the trailer it found.
+	readTo := startPos
 
-	for {
+readLines:
+	for failure == nil {
 		line, ok := tok.reader.readLineMax(20)
 		if !ok {
 			break
 		}
+		readTo = tok.reader.pos
 		if _, has := findSubslice(line, []byte("trailer")); has {
 			if lastLineStart >= 0 {
 				trailerPos = lastLineStart
@@ -444,7 +450,8 @@ func readFixedXrefTable(p *Parser, startPos int) (*xrefSection, *xrefFailure) {
 			continue
 		}
 		if startObject < 0 || entryCount < 0 {
-			return nil, invalidData(xrefMsg("invalid object number or entry count in xref subsection"))
+			failure = invalidData(xrefMsg("invalid object number or entry count in xref subsection"))
+			break readLines
 		}
 		entriesPos := tok.reader.pos
 		if !validityChecked && entryCount > 0 {
@@ -454,9 +461,11 @@ func readFixedXrefTable(p *Parser, startPos int) (*xrefSection, *xrefFailure) {
 			switch {
 			case ok && len(phpTrim(nextLine)) == 21 && len(phpTrim(nextLine[:20])) == 18:
 			case ok:
-				return nil, xrefError(xrefMsg("cross-reference entries are not 20 bytes long"))
+				failure = xrefError(xrefMsg("cross-reference entries are not 20 bytes long"))
+				break readLines
 			default:
-				return nil, xrefError(xrefMsg("cross-reference entries are larger than 20 bytes"))
+				failure = xrefError(xrefMsg("cross-reference entries are larger than 20 bytes"))
+				break readLines
 			}
 			validityChecked = true
 		}
@@ -473,11 +482,16 @@ func readFixedXrefTable(p *Parser, startPos int) (*xrefSection, *xrefFailure) {
 		lastLineStart = last
 		tok.reader.seek(last)
 	}
+	// The lines the reader went over: also when it scanned on to the end of the document because
+	// no line of 20 bytes held the word "trailer", when it goes back for the trailer it found
+	// far away, and when it failed after them.
+	p.cover(readTo - startPos)
+	if failure != nil {
+		return nil, failure
+	}
 	if lastLineStart >= 0 {
 		tok.reader.seek(lastLineStart)
 	}
-	// The table is read once, header by header.
-	p.cover(tok.reader.pos - startPos)
 
 	if len(subsections) == 0 {
 		return nil, xrefError(xrefMsg("no entries found in cross-reference"))

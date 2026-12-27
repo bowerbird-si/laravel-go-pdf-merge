@@ -1000,6 +1000,57 @@ func TestATableWithManyEmptySubsectionsIsRead(t *testing.T) {
 	}
 }
 
+// documentWithLongTables is a document of one page whose cross-reference is a table, then a chain
+// of sections sections of 60 bytes whose last /Prev names the table again, then the word `trailer`
+// on its own. startxref names the first section. In every section the word `trailer` straddles
+// two lines of 20 bytes.
+func documentWithLongTables(sections int) []byte {
+	d := newTestDoc()
+	d.object(1, "<</Type /Catalog /Pages 2 0 R>>")
+	d.object(2, "<</Type /Pages /Kids [3 0 R] /Count 1>>")
+	d.object(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>")
+	d.stream(4, "<< /Length 4 >>", []byte("q Q"))
+	// The table of the objects comes first; startxref is written again at the end.
+	main := d.data.Len()
+	written := fmt.Sprintf("startxref\n%d\n%%%%EOF\n", main)
+	finished := d.finish("<< /Size 5 /Root 1 0 R >>")
+	end := len(finished) - len(written)
+	out := finished[:end:end]
+	first := end
+	for section := 0; section < sections; section++ {
+		// Every section names the next one; the last names the table, which names none.
+		next := main
+		if section+1 < sections {
+			next = first + (section+1)*60
+		}
+		text := fmt.Sprintf("xref 0 0\n               trailer<</Root 1 0 R/Prev %d>>", next)
+		out = append(out, text+strings.Repeat(" ", 59-len(text))+"\n"...)
+	}
+	return append(out, fmt.Sprintf("trailer\nstartxref\n%d\n%%%%EOF\n", first)...)
+}
+
+func TestTablesThatScanOnPastTheirTrailerAreRefused(t *testing.T) {
+	// The reader finds the word in no line of 20 bytes and scans on to the end of the document,
+	// once per section of the chain. A document may cover four times its size and 1 MiB more.
+	read := func(sections int) (int, error) {
+		p, err := ParseBytes(documentWithLongTables(sections))
+		if err != nil {
+			return 0, err
+		}
+		r, err := NewReader(p)
+		if err != nil {
+			return 0, err
+		}
+		return r.PageCount()
+	}
+	if count, err := read(2); err != nil || count != 1 {
+		t.Fatalf("a short chain: %d pages, %v; want 1", count, err)
+	}
+	if _, err := read(400); !errors.Is(err, ErrObjectCountExceeded) {
+		t.Fatalf("got %v, want ErrObjectCountExceeded", err)
+	}
+}
+
 // 1000 objects, each a reference to the next, and a page whose content names the first of them
 // 1001 times: 1000 steps for each name, and a limit of 1,000,000 steps for a document.
 func TestAChainOfReferencesFollowedAgainAndAgainIsRefused(t *testing.T) {
