@@ -53,6 +53,19 @@ type Limits struct {
 	TrailerSearchLength int
 }
 
+// MaxChainSteps is the number of steps a document may take beyond the first in a chain of
+// references, and beyond the FreeChainNodes-th node of a walk up /Parent or down /Pages. An
+// honest document takes none: its chains have one link, and its page tree is walked once.
+const MaxChainSteps int64 = 1_000_000
+
+// FreeChainNodes is the number of nodes a walk up /Parent or down /Pages takes before its steps
+// count against MaxChainSteps.
+const FreeChainNodes int64 = 64
+
+// MaxLinkValues is the number of values the links of a document may hold: the values of their
+// flattened dictionaries and the numbers of their quad points.
+const MaxLinkValues int64 = 1_000_000
+
 // DefaultLimits returns conservative security limits suitable for untrusted PDF input.
 func DefaultLimits() Limits {
 	return Limits{

@@ -102,8 +102,16 @@ type scanOutcome struct {
 // that starts earlier only scans what lies before it. Without this, a document whose streams
 // lack `endstream` would be scanned to its end once per stream. The memo belongs to one document.
 type scanMemo struct {
-	last    *scanOutcome
-	scanned int
+	last *scanOutcome
+	// The count of the bytes covered of the document, shared with the memos of its other buffers.
+	count *int64
+}
+
+// cover counts the bytes a read or a search covered.
+func (m *scanMemo) cover(bytes int) {
+	if m.count != nil {
+		*m.count += int64(bytes)
+	}
 }
 
 // find returns the position of the first needle in data at or after start.
@@ -117,7 +125,7 @@ func (m *scanMemo) find(data []byte, start int, needle []byte) (int, bool) {
 		case !last.hit:
 			// Nothing was found from `from` on, so only what lies before it is left to scan.
 			at, ok := findSubslice(data[start:last.from], needle)
-			m.scanned += last.from - start
+			m.cover(last.from - start)
 			if ok {
 				at += start
 				m.last = &scanOutcome{from: start, found: at, hit: true}
@@ -126,7 +134,7 @@ func (m *scanMemo) find(data []byte, start int, needle []byte) (int, bool) {
 		}
 	}
 	at, ok := findSubslice(data[start:], needle)
-	m.scanned += len(data) - start
+	m.cover(len(data) - start)
 	if ok {
 		at += start
 	}
@@ -169,10 +177,17 @@ func newTokenizer(r *byteReader, scans *scanMemo) *tokenizer {
 	return &tokenizer{reader: r, scans: scans}
 }
 
+// tokenizerAt is a tokenizer over the document at pos.
 func (p *Parser) tokenizerAt(pos int) *tokenizer {
 	r := newByteReader(p.data)
 	r.seek(pos)
 	return &tokenizer{reader: r, scans: &p.scans, parser: p}
+}
+
+// newScanMemo is a memo for another buffer of the same document, an object stream: searches of
+// its own, the same count of the bytes covered.
+func (p *Parser) newScanMemo() *scanMemo {
+	return &scanMemo{count: &p.covered}
 }
 
 func (t *tokenizer) pushStack(tok string) {
@@ -375,6 +390,11 @@ func readIndirectObject(objNum, gen int, tok *tokenizer, limits Limits, resolve 
 			}
 			// PHP reads the value of each head with a counter of its own.
 			*count = 1
+			// One head is current and the others wait; a further one is one too many. At most
+			// MaxNestedObjectDepth heads stand around one value; FPDI has no limit here.
+			if int64(len(heads)+1) >= int64(limits.MaxNestedObjectDepth) {
+				return nil, false, fmt.Errorf("%w: maximum nested object depth (%d) exceeded", ErrNestingDepthExceeded, limits.MaxNestedObjectDepth)
+			}
 			heads = append(heads, current)
 			current = head{num, generation}
 			continue

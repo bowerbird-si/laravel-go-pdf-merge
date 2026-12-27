@@ -52,16 +52,42 @@ type Parser struct {
 	decodedBytes int64
 	// The memo of the searches of this document for `endstream`.
 	scans scanMemo
+	// Bytes that reads and searches covered so far.
+	covered int64
+	// Steps taken beyond the first in a reference chain and beyond the free nodes of a page tree walk.
+	chainSteps int64
+	// Values flattened for the links of the document and numbers of their quad points.
+	linkValues int64
+	// Bytes of URIs and strings that the links hold for the output.
+	linkBytes int64
+	// A limit passed while a read passed errors over; the next answer that can be an error carries it.
+	limitPassed error
+}
+
+// ReadCost is what reading a document took so far ([Parser.ReadCost]).
+type ReadCost struct {
+	// BytesCovered is the number of bytes that reads and searches covered. An honest document
+	// reads each of its bytes about once.
+	BytesCovered int64
+	// BytesDecoded is the number of bytes that decoding streams produced.
+	BytesDecoded int64
+	// ChainSteps is the number of steps taken beyond the first in chains of references, and
+	// beyond the free nodes of walks up /Parent or down /Pages.
+	ChainSteps int64
+	// LinkValues is the number of values that the links of the document hold.
+	LinkValues int64
 }
 
 // newParser is the parser of one document.
 func newParser(data []byte, limits Limits) *Parser {
-	return &Parser{
+	p := &Parser{
 		data:       data,
 		limits:     limits,
 		objects:    make(map[int]*IndirectObject),
 		objStreams: make(map[int]*decodedObjectStream),
 	}
+	p.scans.count = &p.covered
+	return p
 }
 
 // ParseBytes creates a [Parser] from raw PDF bytes with optional [Option] configuration.
@@ -115,6 +141,84 @@ func ParseFile(path string, opts ...Option) (*Parser, error) {
 // Limits returns a copy of the active [Limits] enforced by p.
 func (p *Parser) Limits() Limits {
 	return p.limits
+}
+
+// ReadCost returns what reading the document took so far, each count against the limit that
+// stops it.
+func (p *Parser) ReadCost() ReadCost {
+	return ReadCost{
+		BytesCovered: p.covered,
+		BytesDecoded: p.decodedBytes,
+		ChainSteps:   p.chainSteps,
+		LinkValues:   p.linkValues,
+	}
+}
+
+// cover counts the bytes a read or a search covered.
+func (p *Parser) cover(bytes int) {
+	p.covered += int64(bytes)
+}
+
+// checkReadCost refuses the document once reading it covered more bytes than
+// checkBytesCovered allows.
+func (p *Parser) checkReadCost() error {
+	return checkBytesCovered(p.covered, len(p.data), p.decodedBytes)
+}
+
+// chargeChainStep counts a step of a chain: a reference followed onto another, or a node of a
+// page tree walk beyond its free ones.
+func (p *Parser) chargeChainStep() error {
+	p.chainSteps++
+	if p.chainSteps > MaxChainSteps {
+		return fmt.Errorf("%w: following references and walking the page tree took more than %d steps", ErrObjectCountExceeded, MaxChainSteps)
+	}
+	return nil
+}
+
+// chargeLinkValue counts a value a link holds: one of its flattened dictionary, or a number of
+// its quad points.
+func (p *Parser) chargeLinkValue() error {
+	p.linkValues++
+	if p.linkValues > MaxLinkValues {
+		return fmt.Errorf("%w: the links of this document hold more than %d values", ErrObjectCountExceeded, MaxLinkValues)
+	}
+	return nil
+}
+
+// chargeLinkBytes counts bytes that a link holds for the output, its URI and its strings,
+// against Limits.MaxOutputBytes as the bytes of the output are counted.
+func (p *Parser) chargeLinkBytes(bytes int) error {
+	p.linkBytes += int64(bytes)
+	if p.linkBytes > p.limits.MaxOutputBytes {
+		return fmt.Errorf("%w: links hold more than %d bytes for the output", ErrOutputSizeExceeded, p.limits.MaxOutputBytes)
+	}
+	return nil
+}
+
+// passOver keeps a limit that was passed where an error only leaves a link out.
+func (p *Parser) passOver(err error) {
+	if err != nil && p.limitPassed == nil && isLimitError(err) {
+		p.limitPassed = err
+	}
+}
+
+// takePassedLimit is the limit that was passed while errors were passed over, or nil.
+func (p *Parser) takePassedLimit() error {
+	err := p.limitPassed
+	p.limitPassed = nil
+	return err
+}
+
+// checkBytesCovered refuses the document once reading it covered more bytes than an honest one
+// needs, each of its bytes about once. A document may cover four times its size and what it
+// decoded, and 1 MiB more. FPDI has no such limit.
+func checkBytesCovered(covered int64, inputBytes int, decodedBytes int64) error {
+	total := saturatingAdd(inputBytes, int(min(decodedBytes, int64(maxInt))))
+	limit := int64(total)*4 + 1<<20
+	if covered > limit {
+		return fmt.Errorf("%w: reading this document covered more than %d bytes", ErrObjectCountExceeded, limit)
+	}
+	return nil
 }
 
 // resolveFileHeader locates the "%PDF-" header and returns its offset and its line
@@ -308,6 +412,10 @@ func (p *Parser) loadGuarded(objNum int, active map[int]bool, forLength bool) (*
 	if err != nil {
 		return nil, err
 	}
+	// An object counts with every byte its reading covered.
+	if err := p.checkReadCost(); err != nil {
+		return nil, err
+	}
 	p.objectsParsed++
 	if p.objectsParsed > p.limits.MaxObjectCount {
 		return nil, fmt.Errorf("%w: parsed indirect object count exceeds maximum (%d)", ErrObjectCountExceeded, p.limits.MaxObjectCount)
@@ -349,6 +457,8 @@ func (p *Parser) loadIndirectObjectInner(objNum int, active map[int]bool, forLen
 	// FPDI turns a type error here, the data ending inside the object included, into "not found
 	// at location" (CrossReference::getIndirectObject).
 	value, ok, err := readValue(tok, p.limits, resolve, 0, &count)
+	// An object counts with every byte its reading covered, also when it failed.
+	p.cover(tok.reader.pos - absOffset)
 	if err != nil {
 		if isTypeError(err) || isParserError(err) {
 			return nil, notFound(strconv.Itoa(offset))
@@ -421,16 +531,20 @@ func (p *Parser) readFromObjectStream(expectedObjNum, objStmNum, index int, acti
 		return nil, xrefMsg("object %d offset out of range in ObjStm %d", expectedObjNum, objStmNum)
 	}
 
-	// The memoized searches belong to the document; this buffer is another one.
-	tok := newTokenizer(newByteReader(decoded.data), nil)
+	// The searches belong to this buffer; the count of the bytes covered is the document's.
+	tok := newTokenizer(newByteReader(decoded.data), p.newScanMemo())
 	tok.reader.seek(start)
 	count := 0
 	value, ok, err := readValue(tok, p.limits, noLength, 0, &count)
+	p.cover(tok.reader.pos - start)
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
 		return nil, xrefMsg("unexpected EOF reading object %d from ObjStm %d", expectedObjNum, objStmNum)
+	}
+	if err := p.checkReadCost(); err != nil {
+		return nil, err
 	}
 	return &IndirectObject{ObjectNumber: expectedObjNum, Value: value}, nil
 }
@@ -505,9 +619,10 @@ func (p *Parser) loadObjectStream(objStmNum int, active map[int]bool) (*decodedO
 		return nil, xrefMsg("ObjStm /First offset exceeds decoded stream length")
 	}
 
-	// The memoized searches belong to the document; this buffer is another one. The header ends
-	// at /First; the objects follow it.
-	headerTok := newTokenizer(newByteReader(decodedBytes[:first]), nil)
+	// The searches belong to this buffer; the count of the bytes covered is the document's.
+	// The header ends at /First; the objects follow it.
+	headerTok := newTokenizer(newByteReader(decodedBytes[:first]), p.newScanMemo())
+	p.cover(int(first))
 	index := make([]objectStreamIndexEntry, 0, min(n, 1024))
 	count := 0
 	for range n {
@@ -610,6 +725,12 @@ func (p *Parser) followOwner(value Value, visited map[int]bool) (*IndirectObject
 		if err := noteVisited(visited, ref.ObjectNumber); err != nil {
 			return nil, nil, err
 		}
+		if owner != nil {
+			// A reference followed onto another: a step of a chain.
+			if err := p.chargeChainStep(); err != nil {
+				return nil, nil, err
+			}
+		}
 		object, err := p.objectRC(ref.ObjectNumber)
 		if err != nil {
 			return nil, nil, err
@@ -645,6 +766,9 @@ func (p *Parser) Flatten(v Value) (Value, error) {
 
 func (p *Parser) flattenGuarded(value Value, visited map[int]bool, depth int, budget *int) (Value, error) {
 	*budget++
+	if err := p.chargeLinkValue(); err != nil {
+		return nil, err
+	}
 	if *budget > p.limits.MaxNestedObjectCount {
 		return nil, fmt.Errorf("%w: flatten visits more values than the maximum (%d)", ErrObjectCountExceeded, p.limits.MaxNestedObjectCount)
 	}

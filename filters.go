@@ -14,6 +14,20 @@ import (
 //
 // PHP equivalent: setasign\Fpdi\PdfParser\Filter\Flate::decode().
 func DecodeFlate(data []byte, maxBytes int64) ([]byte, error) {
+	return decodeFlateCounted(data, maxBytes, nil)
+}
+
+// tally adds to a count what a decoder made.
+func tally(produced *int64, bytes int) {
+	if produced != nil {
+		*produced += int64(bytes)
+	}
+}
+
+// decodeFlateCounted is [DecodeFlate], adding to produced what each attempt decodes before it
+// ends, also when it fails: a decoder that fails after making its output costs the same as one
+// that does not.
+func decodeFlateCounted(data []byte, maxBytes int64, produced *int64) ([]byte, error) {
 	if maxBytes <= 0 {
 		maxBytes = DefaultLimits().MaxDecompressedBytes
 	}
@@ -23,7 +37,7 @@ func DecodeFlate(data []byte, maxBytes int64) ([]byte, error) {
 
 	// 1. A zlib stream (RFC 1950), read to its end: a truncated or damaged one fails.
 	if zr, err := zlib.NewReader(bytes.NewReader(data)); err == nil {
-		out, readErr := readBounded(zr, maxBytes)
+		out, readErr := readBounded(zr, maxBytes, produced)
 		_ = zr.Close()
 		if readErr == nil {
 			return out, nil
@@ -37,7 +51,7 @@ func DecodeFlate(data []byte, maxBytes int64) ([]byte, error) {
 	// of the data, so what follows is read as a deflate stream, and whatever was decoded before
 	// an error is kept: a stream without its checksum yields its content this way.
 	if len(data) > 2 {
-		out, readErr := readPartial(flate.NewReader(bytes.NewReader(data[2:])), maxBytes)
+		out, readErr := readPartial(flate.NewReader(bytes.NewReader(data[2:])), maxBytes, produced)
 		if errors.Is(readErr, ErrDecompressedSizeExceeded) {
 			return nil, readErr
 		}
@@ -47,7 +61,7 @@ func DecodeFlate(data []byte, maxBytes int64) ([]byte, error) {
 
 		// 3. The same deflate stream, this time complete (FPDI's gzinflate()).
 		fr := flate.NewReader(bytes.NewReader(data[2:]))
-		out, readErr = readBounded(fr, maxBytes)
+		out, readErr = readBounded(fr, maxBytes, produced)
 		_ = fr.Close()
 		if readErr == nil {
 			return out, nil
@@ -61,21 +75,25 @@ func DecodeFlate(data []byte, maxBytes int64) ([]byte, error) {
 }
 
 // readPartial reads what the decoder gives before it fails or runs out of input; only the size
-// limit is an error.
-func readPartial(r io.Reader, maxBytes int64) ([]byte, error) {
+// limit is an error. What it read is added to produced.
+func readPartial(r io.Reader, maxBytes int64, produced *int64) ([]byte, error) {
 	var buf bytes.Buffer
 	limited := io.LimitReader(r, maxBytes+1)
 	_, _ = buf.ReadFrom(limited)
+	tally(produced, buf.Len())
 	if int64(buf.Len()) > maxBytes {
 		return nil, fmt.Errorf("%w: exceeded %d bytes", ErrDecompressedSizeExceeded, maxBytes)
 	}
 	return buf.Bytes(), nil
 }
 
-func readBounded(r io.Reader, maxBytes int64) ([]byte, error) {
+// readBounded reads a whole stream. What it read before an error is added to produced with the
+// rest.
+func readBounded(r io.Reader, maxBytes int64, produced *int64) ([]byte, error) {
 	var buf bytes.Buffer
 	limited := io.LimitReader(r, maxBytes+1)
 	_, err := buf.ReadFrom(limited)
+	tally(produced, buf.Len())
 	if int64(buf.Len()) > maxBytes {
 		return nil, fmt.Errorf("%w: exceeded %d bytes", ErrDecompressedSizeExceeded, maxBytes)
 	}
@@ -90,10 +108,16 @@ func readBounded(r io.Reader, maxBytes int64) ([]byte, error) {
 //
 // PHP equivalent: setasign\Fpdi\PdfParser\Filter\Lzw::decode().
 func DecodeLZW(data []byte, maxBytes int64) ([]byte, error) {
-	return decodeLZWWithEarlyChange(data, true, maxBytes)
+	return decodeLZWCounted(data, true, maxBytes, nil)
 }
 
 func decodeLZWWithEarlyChange(data []byte, earlyChange bool, maxBytes int64) ([]byte, error) {
+	return decodeLZWCounted(data, earlyChange, maxBytes, nil)
+}
+
+// decodeLZWCounted is decodeLZWWithEarlyChange, adding to produced what it decodes, also when a
+// code stops it.
+func decodeLZWCounted(data []byte, earlyChange bool, maxBytes int64, produced *int64) ([]byte, error) {
 	if maxBytes <= 0 {
 		maxBytes = DefaultLimits().MaxDecompressedBytes
 	}
@@ -202,6 +226,7 @@ func decodeLZWWithEarlyChange(data []byte, earlyChange bool, maxBytes int64) ([]
 			return nil, fmt.Errorf("%w: LZW stream exceeded %d bytes", ErrDecompressedSizeExceeded, maxBytes)
 		}
 		out = append(out, entry[start:]...)
+		tally(produced, len(entry)-start)
 		prevCode = code
 	}
 	return out, nil
@@ -235,6 +260,12 @@ func nextLZWCode(data []byte, bytePos *int, nextData, nextBits *uint32, bitsToGe
 //
 // PHP equivalent: setasign\Fpdi\PdfParser\Filter\Ascii85::decode().
 func DecodeASCII85(data []byte, maxBytes int64) ([]byte, error) {
+	return decodeASCII85Counted(data, maxBytes, nil)
+}
+
+// decodeASCII85Counted is [DecodeASCII85], adding to produced what it decodes, also when a
+// character stops it.
+func decodeASCII85Counted(data []byte, maxBytes int64, produced *int64) ([]byte, error) {
 	if maxBytes <= 0 {
 		maxBytes = DefaultLimits().MaxDecompressedBytes
 	}
@@ -259,6 +290,11 @@ func DecodeASCII85(data []byte, maxBytes int64) ([]byte, error) {
 		out = append(out, bs...)
 		return nil
 	}
+	// fail answers an error with what was decoded so far counted.
+	fail := func(err error) ([]byte, error) {
+		tally(produced, len(out))
+		return nil, err
+	}
 
 	for i := 0; i < len(clean); i++ {
 		ch := clean[i]
@@ -273,12 +309,12 @@ func DecodeASCII85(data []byte, maxBytes int64) ([]byte, error) {
 		}
 		if ch == 'z' && state == 0 {
 			if err := appendBytes(0, 0, 0, 0); err != nil {
-				return nil, err
+				return fail(err)
 			}
 			continue
 		}
 		if ch < '!' || ch > 'u' {
-			return nil, fmt.Errorf("%w: illegal character 0x%02x in ASCII85 stream", ErrFilterDecode, ch)
+			return fail(fmt.Errorf("%w: illegal character 0x%02x in ASCII85 stream", ErrFilterDecode, ch))
 		}
 		tuple[state] = uint64(ch - '!')
 		state++
@@ -289,10 +325,10 @@ func DecodeASCII85(data []byte, maxBytes int64) ([]byte, error) {
 				r = r*85 + tuple[j]
 			}
 			if r > 0xFFFFFFFF {
-				return nil, fmt.Errorf("%w: ASCII85 tuple overflow", ErrFilterDecode)
+				return fail(fmt.Errorf("%w: ASCII85 tuple overflow", ErrFilterDecode))
 			}
 			if err := appendBytes(byte(r>>24), byte(r>>16), byte(r>>8), byte(r)); err != nil {
-				return nil, err
+				return fail(err)
 			}
 		}
 	}
@@ -301,21 +337,21 @@ func DecodeASCII85(data []byte, maxBytes int64) ([]byte, error) {
 	case 0:
 		// complete
 	case 1:
-		return nil, fmt.Errorf("%w: illegal trailing length (1) in ASCII85 stream", ErrFilterDecode)
+		return fail(fmt.Errorf("%w: illegal trailing length (1) in ASCII85 stream", ErrFilterDecode))
 	case 2:
 		r := tuple[0]*85*85*85*85 + (tuple[1]+1)*85*85*85
 		if err := appendBytes(byte(r >> 24)); err != nil {
-			return nil, err
+			return fail(err)
 		}
 	case 3:
 		r := tuple[0]*85*85*85*85 + tuple[1]*85*85*85 + (tuple[2]+1)*85*85
 		if err := appendBytes(byte(r>>24), byte(r>>16)); err != nil {
-			return nil, err
+			return fail(err)
 		}
 	case 4:
 		r := tuple[0]*85*85*85*85 + tuple[1]*85*85*85 + tuple[2]*85*85 + (tuple[3]+1)*85
 		if err := appendBytes(byte(r>>24), byte(r>>16), byte(r>>8)); err != nil {
-			return nil, err
+			return fail(err)
 		}
 	}
 
@@ -329,6 +365,12 @@ func DecodeASCII85(data []byte, maxBytes int64) ([]byte, error) {
 //
 // PHP equivalent: setasign\Fpdi\PdfParser\Filter\AsciiHex::decode().
 func DecodeASCIIHex(data []byte, maxBytes int64) ([]byte, error) {
+	return decodeASCIIHexCounted(data, maxBytes, nil)
+}
+
+// decodeASCIIHexCounted is [DecodeASCIIHex], adding to produced what it would decode, also when
+// the size limit stops it.
+func decodeASCIIHexCounted(data []byte, maxBytes int64, produced *int64) ([]byte, error) {
 	if maxBytes <= 0 {
 		maxBytes = DefaultLimits().MaxDecompressedBytes
 	}
@@ -346,12 +388,14 @@ func DecodeASCIIHex(data []byte, maxBytes int64) ([]byte, error) {
 	}
 	outLen := int64(len(clean) / 2)
 	if outLen > maxBytes {
+		tally(produced, int(min(outLen, maxBytes)))
 		return nil, fmt.Errorf("%w: ASCIIHex stream exceeded %d bytes", ErrDecompressedSizeExceeded, maxBytes)
 	}
 	out := make([]byte, outLen)
 	if _, err := hex.Decode(out, clean); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrFilterDecode, err)
 	}
+	tally(produced, len(out))
 	return out, nil
 }
 
@@ -375,6 +419,12 @@ func EncodeASCIIHex(data []byte, leaveEOD bool) []byte {
 
 // ApplyPredictor reverses TIFF Predictor 2 or PNG predictors (10..15) per ISO 32000-1 §7.4.4.4.
 func ApplyPredictor(data []byte, predictor, colors, bitsPerComponent, columns int, maxBytes int64) ([]byte, error) {
+	return applyPredictorCounted(data, predictor, colors, bitsPerComponent, columns, maxBytes, nil)
+}
+
+// applyPredictorCounted is [ApplyPredictor], adding to produced the rows it makes, also when one
+// stops it.
+func applyPredictorCounted(data []byte, predictor, colors, bitsPerComponent, columns int, maxBytes int64, produced *int64) ([]byte, error) {
 	if predictor == 1 {
 		return data, nil
 	}
@@ -497,6 +547,7 @@ func ApplyPredictor(data []byte, predictor, colors, bitsPerComponent, columns in
 				curRow[i] = byte(int(curRow[i]) + paethPredictor(a, b, c))
 			}
 		default:
+			tally(produced, len(out))
 			return nil, fmt.Errorf("%w: unknown PNG filter byte %d", ErrFilterDecode, filterType)
 		}
 
@@ -533,14 +584,15 @@ func absInt(x int) int {
 //
 // As in PHP, an indirect reference is neither resolved for /Filter nor for /DecodeParms: such an
 // entry is skipped. Charges what the filters produce to decodedBytes, the count a parser keeps of
-// everything it decoded in one document against Limits.MaxTotalDecompressedBytes.
+// everything it decoded in one document against Limits.MaxTotalDecompressedBytes: what a decoder
+// made before it failed, and the bytes of a stream that has no filter and is copied as it is.
 func decodeStreamFilters(raw []byte, dict *Dictionary, limits Limits, decodedBytes *int64) ([]byte, error) {
 	// The filters by position: FPDI skips an entry that is no name, but counts it when it pairs
 	// the filters with their /DecodeParms.
 	var filters []*Name
 	switch f := dict.Get("Filter").(type) {
 	case Null:
-		return bytes.Clone(raw), nil
+		return copyRawStream(raw, limits, decodedBytes)
 	case Name:
 		filters = []*Name{&f}
 	case *Array:
@@ -553,10 +605,10 @@ func decodeStreamFilters(raw []byte, dict *Dictionary, limits Limits, decodedByt
 			}
 		}
 	default:
-		return bytes.Clone(raw), nil
+		return copyRawStream(raw, limits, decodedBytes)
 	}
 	if len(filters) == 0 {
-		return bytes.Clone(raw), nil
+		return copyRawStream(raw, limits, decodedBytes)
 	}
 
 	var decodeParms []*Dictionary
@@ -573,9 +625,9 @@ func decodeStreamFilters(raw []byte, dict *Dictionary, limits Limits, decodedByt
 		}
 	}
 
-	// The first filter reads raw; each later one the output of the one before.
-	current := raw
-	decodedSomething := false
+	// The first filter reads raw; each later one the output of the one before. current is nil
+	// until a filter produced something.
+	var current []byte
 	for idx, filter := range filters {
 		if filter == nil {
 			continue
@@ -585,15 +637,19 @@ func decodeStreamFilters(raw []byte, dict *Dictionary, limits Limits, decodedByt
 			parm = decodeParms[idx]
 		}
 		maxBytes := int64(limits.MaxDecompressedBytes)
+		input := current
+		if input == nil {
+			input = raw
+		}
 		next := current
 		produced := false
 		switch name := filter.Value; name {
 		case "FlateDecode", "Fl":
-			decoded, err := DecodeFlate(current, maxBytes)
+			decoded, err := decodeFlateCounted(input, maxBytes, decodedBytes)
 			if err != nil {
-				return nil, err
+				return nil, totalOrError(*decodedBytes, limits, err)
 			}
-			decoded, err = applyDecodeParms(decoded, parm, maxBytes)
+			decoded, err = applyDecodeParms(decoded, parm, maxBytes, limits, decodedBytes)
 			if err != nil {
 				return nil, err
 			}
@@ -608,27 +664,27 @@ func decodeStreamFilters(raw []byte, dict *Dictionary, limits Limits, decodedByt
 					}
 				}
 			}
-			decoded, err := decodeLZWWithEarlyChange(current, earlyChange, maxBytes)
+			decoded, err := decodeLZWCounted(input, earlyChange, maxBytes, decodedBytes)
 			if err != nil {
-				return nil, err
+				return nil, totalOrError(*decodedBytes, limits, err)
 			}
-			decoded, err = applyDecodeParms(decoded, parm, maxBytes)
+			decoded, err = applyDecodeParms(decoded, parm, maxBytes, limits, decodedBytes)
 			if err != nil {
 				return nil, err
 			}
 			next, produced = decoded, true
 
 		case "ASCII85Decode", "A85":
-			decoded, err := DecodeASCII85(current, maxBytes)
+			decoded, err := decodeASCII85Counted(input, maxBytes, decodedBytes)
 			if err != nil {
-				return nil, err
+				return nil, totalOrError(*decodedBytes, limits, err)
 			}
 			next, produced = decoded, true
 
 		case "ASCIIHexDecode", "AHx":
-			decoded, err := DecodeASCIIHex(current, maxBytes)
+			decoded, err := decodeASCIIHexCounted(input, maxBytes, decodedBytes)
 			if err != nil {
-				return nil, err
+				return nil, totalOrError(*decodedBytes, limits, err)
 			}
 			next, produced = decoded, true
 
@@ -646,24 +702,55 @@ func decodeStreamFilters(raw []byte, dict *Dictionary, limits Limits, decodedByt
 		default:
 			return nil, fmt.Errorf("%w: %s", ErrUnsupportedFilter, name)
 		}
+		// A stage counts with what it made, also when it failed.
+		if err := checkDecodedTotal(*decodedBytes, limits); err != nil {
+			return nil, err
+		}
 		if produced {
-			*decodedBytes += int64(len(next))
-			if *decodedBytes > limits.MaxTotalDecompressedBytes {
-				return nil, fmt.Errorf("%w: decoded streams of this document exceed %d bytes in total", ErrDecompressedSizeExceeded, limits.MaxTotalDecompressedBytes)
-			}
 			current = next
-			decodedSomething = true
 		}
 	}
-	if !decodedSomething {
+	if current == nil {
 		return bytes.Clone(raw), nil
 	}
 	return current, nil
 }
 
+// copyRawStream is a stream without a filter as it is, charged to the document's total: it is
+// copied as often as the content of pages names it.
+func copyRawStream(raw []byte, limits Limits, decodedBytes *int64) ([]byte, error) {
+	*decodedBytes += int64(len(raw))
+	if err := checkDecodedTotal(*decodedBytes, limits); err != nil {
+		return nil, err
+	}
+	return bytes.Clone(raw), nil
+}
+
+// checkDecodedTotal is the error for a document that decoded more than
+// Limits.MaxTotalDecompressedBytes so far.
+func checkDecodedTotal(decodedBytes int64, limits Limits) error {
+	if decodedBytes > limits.MaxTotalDecompressedBytes {
+		return fmt.Errorf("%w: decoded streams of this document exceed %d bytes in total", ErrDecompressedSizeExceeded, limits.MaxTotalDecompressedBytes)
+	}
+	return nil
+}
+
+// totalOrError is a decoder's own error, which a caller may pass over, unless what the document
+// decoded so far passes the total: then that is the error.
+func totalOrError(decodedBytes int64, limits Limits, err error) error {
+	if errors.Is(err, ErrDecompressedSizeExceeded) {
+		return err
+	}
+	if total := checkDecodedTotal(decodedBytes, limits); total != nil {
+		return total
+	}
+	return err
+}
+
 // applyDecodeParms reverses the /Predictor of one /DecodeParms dictionary; the data is returned as
-// it is when there is none.
-func applyDecodeParms(data []byte, parm *Dictionary, maxBytes int64) ([]byte, error) {
+// it is when there is none. Charges what the predictor makes to decodedBytes, also when a row
+// stops it.
+func applyDecodeParms(data []byte, parm *Dictionary, maxBytes int64, limits Limits, decodedBytes *int64) ([]byte, error) {
 	if parm == nil {
 		return data, nil
 	}
@@ -688,5 +775,9 @@ func applyDecodeParms(data []byte, parm *Dictionary, maxBytes int64) ([]byte, er
 	if colors > int64(maxInt) || bitsPerComponent > int64(maxInt) || columns > int64(maxInt) {
 		return nil, fmt.Errorf("%w: invalid predictor parameters (colors=%d columns=%d)", ErrFilterDecode, colors, columns)
 	}
-	return ApplyPredictor(data, int(predictor), int(colors), int(bitsPerComponent), int(columns), maxBytes)
+	predicted, err := applyPredictorCounted(data, int(predictor), int(colors), int(bitsPerComponent), int(columns), maxBytes, decodedBytes)
+	if err != nil {
+		return nil, totalOrError(*decodedBytes, limits, err)
+	}
+	return predicted, nil
 }

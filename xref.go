@@ -90,12 +90,8 @@ func parseCrossReference(p *Parser, fileHeaderOffset int) (*crossReference, erro
 	var sections []*xrefSection
 	var hybridEntries []sectionEntry
 	totalEntriesSeen := 0
-	// The memo of the searches of the tables for their "trailer" keyword, and how many bytes all
-	// such searches covered together.
-	trailerScan := &scanMemo{}
-	// Each search of a table for its "trailer" keyword covers that table once in a document that
-	// has one; a hostile one can make the searches cover the document many times over.
-	trailerScanLimit := 2*len(data) + 1<<20
+	// The memo of the searches of the tables for their "trailer" keyword.
+	trailerScan := p.newScanMemo()
 
 	read := func(offset int) (*xrefSection, *xrefFailure) {
 		return readXrefSection(p, offset, &totalEntriesSeen, trailerScan)
@@ -123,8 +119,9 @@ func parseCrossReference(p *Parser, fileHeaderOffset int) (*crossReference, erro
 		if failure != nil {
 			return nil, failure.err
 		}
-		if trailerScan.scanned > trailerScanLimit {
-			return nil, fmt.Errorf("%w: searching for the trailers of the cross-reference tables covered more than %d bytes", ErrObjectCountExceeded, trailerScanLimit)
+		// Every section and table scan counts toward the bytes the document may cover.
+		if err := p.checkReadCost(); err != nil {
+			return nil, err
 		}
 
 		if err := checkEncryption(section.trailer); err != nil {
@@ -137,7 +134,7 @@ func parseCrossReference(p *Parser, fileHeaderOffset int) (*crossReference, erro
 		stmValue, hasStm := section.trailer.Lookup("XRefStm")
 		if stmOffset, found, _ := xrefPosition(stmValue, len(data)); hasStm && found && !readStreams[stmOffset] {
 			readStreams[stmOffset] = true
-			if stmSection, failure := readXrefSection(p, saturatingAdd(stmOffset, xref.effectiveHeaderOffset), &totalEntriesSeen, &scanMemo{}); failure == nil {
+			if stmSection, failure := readXrefSection(p, saturatingAdd(stmOffset, xref.effectiveHeaderOffset), &totalEntriesSeen, p.newScanMemo()); failure == nil {
 				for i := len(stmSection.entries) - 1; i >= 0; i-- {
 					hybridEntries = append(hybridEntries, stmSection.entries[i])
 				}
@@ -170,11 +167,18 @@ func parseCrossReference(p *Parser, fileHeaderOffset int) (*crossReference, erro
 		if index == len(sections)-1 && len(subsections) == 1 && subsections[0].startObject == 1 && subsectionEntryIsFree(data, subsections[0].position) {
 			subsections[0].startObject = 0
 		}
+		// The entries the document holds; a count may run past its end.
+		for _, subsection := range subsections {
+			p.cover(max(min(saturatingMul(subsection.entryCount, 20), len(data)-subsection.position), 0))
+		}
 		entries, err := fixedTableEntries(data, subsections, p.limits, &totalEntriesSeen)
 		if err != nil {
 			return nil, err
 		}
 		section.entries = entries
+	}
+	if err := p.checkReadCost(); err != nil {
+		return nil, err
 	}
 
 	// Within a section a later entry for an object wins; a section comes before the hybrid
@@ -261,6 +265,7 @@ func findStartXref(p *Parser) (int, error) {
 	windowLen := min(p.limits.TrailerSearchLength, len(data))
 	windowStart := len(data) - windowLen
 	window := data[windowStart:]
+	p.cover(windowLen)
 
 	relPos, found := rfindSubslice(window, []byte("startxref"))
 	kwLen := len("startxref")
@@ -308,6 +313,8 @@ func readXrefSection(p *Parser, offset int, totalEntriesSeen *int, trailerScan *
 	// PHP reads the length of a stream only when it uses the stream, so an indirect /Length is
 	// not resolved here either.
 	init, ok, err := readValue(tok, p.limits, directLength, 0, &count)
+	// The head of the section, and the bytes of a stream, which are taken from the document.
+	p.cover(tok.reader.pos - offset)
 	if err != nil {
 		return nil, xrefError(err)
 	}
@@ -453,16 +460,13 @@ func readFixedXrefTable(p *Parser, startPos int) (*xrefSection, *xrefFailure) {
 			}
 			validityChecked = true
 		}
-		replaced := false
-		for i := range subsections {
-			if subsections[i].position == entriesPos {
-				subsections[i].startObject = startObject
-				subsections[i].entryCount = entryCount
-				replaced = true
-				break
-			}
-		}
-		if !replaced {
+		// The reader only moves forward, so a header can name the position of the last one and
+		// of no other: a search through all of them would grow with the square of their number.
+		lastSubsection := len(subsections) - 1
+		if lastSubsection >= 0 && subsections[lastSubsection].position == entriesPos {
+			subsections[lastSubsection].startObject = startObject
+			subsections[lastSubsection].entryCount = entryCount
+		} else {
 			subsections = append(subsections, fixedSubsection{position: entriesPos, startObject: startObject, entryCount: entryCount})
 		}
 		last := saturatingAdd(entriesPos, saturatingMul(entryCount, 20))
@@ -472,6 +476,8 @@ func readFixedXrefTable(p *Parser, startPos int) (*xrefSection, *xrefFailure) {
 	if lastLineStart >= 0 {
 		tok.reader.seek(lastLineStart)
 	}
+	// The table is read once, header by header.
+	p.cover(tok.reader.pos - startPos)
 
 	if len(subsections) == 0 {
 		return nil, xrefError(xrefMsg("no entries found in cross-reference"))
@@ -570,6 +576,8 @@ func readLineXrefTable(p *Parser, startPos int, totalEntriesSeen *int, trailerSc
 	}
 
 	xrefText := data[startPos:relTrailer]
+	// The table is read line by line, after the search for its end.
+	p.cover(len(xrefText))
 	// The line endings in the first 100 bytes decide how the table is split into lines.
 	endings := lineEndings(xrefText[:min(len(xrefText), 100)])
 	if len(endings) == 0 {
@@ -717,7 +725,7 @@ func parseTrailerDict(p *Parser, pos int) (*Dictionary, *xrefFailure) {
 	unexpectedEnd := func(what string) *xrefFailure {
 		return xrefError(xrefMsg("unexpected end of cross reference: %s", what))
 	}
-	tok := &tokenizer{reader: newByteReader(p.data), scans: &scanMemo{}, parser: p}
+	tok := &tokenizer{reader: newByteReader(p.data), scans: p.newScanMemo(), parser: p}
 	tok.reader.seek(pos)
 	keyword, ok := tok.nextToken()
 	if !ok {
