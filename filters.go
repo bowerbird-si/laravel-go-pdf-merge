@@ -111,12 +111,7 @@ func DecodeLZW(data []byte, maxBytes int64) ([]byte, error) {
 	return decodeLZWCounted(data, true, maxBytes, nil)
 }
 
-func decodeLZWWithEarlyChange(data []byte, earlyChange bool, maxBytes int64) ([]byte, error) {
-	return decodeLZWCounted(data, earlyChange, maxBytes, nil)
-}
-
-// decodeLZWCounted is decodeLZWWithEarlyChange, adding to produced what it decodes, also when a
-// code stops it.
+// decodeLZWCounted is [DecodeLZW], adding to produced what it decodes, also when a code stops it.
 func decodeLZWCounted(data []byte, earlyChange bool, maxBytes int64, produced *int64) ([]byte, error) {
 	if maxBytes <= 0 {
 		maxBytes = DefaultLimits().MaxDecompressedBytes
