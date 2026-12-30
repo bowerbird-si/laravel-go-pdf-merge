@@ -12,13 +12,13 @@ url = "https://github.com/Setasign/FPDI"
 [fixtures]
 # The fixtures come from their owner, bowerbird-si/laravel-rust-pdf-merge.
 # `scripts/kit parity sync` copies them into `path`; ability ids are shared.
-count = 69
-source = "github.com/bowerbird-si/laravel-rust-pdf-merge@cff457bb540e969635881e8ac4232a310d22ade7:conformance/fixtures"
+count = 74
+source = "github.com/bowerbird-si/laravel-rust-pdf-merge@5171a5034d9b686c9060cf9a31f5171d4f7927c3:conformance/fixtures"
 path = "testdata/conformance"
 
 [parity]
 level = "full"
-verified = 2026-12-26
+verified = 2026-12-30
 
 # ---------------------------------------------------------------------------
 # PDF Parser & Value Types (setasign/fpdi PdfParser)

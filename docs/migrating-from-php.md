@@ -121,3 +121,7 @@ pdfBytes, err := doc.Output()
 - **`/DecodeParms` of a content stream that is kept as it is:** a page with one content stream keeps that stream, compressed as it is. FPDI copies its `/Filter` and leaves `/DecodeParms` out, so that a stream with a predictor in it no longer decodes in the document FPDI writes. This port copies both.
 
 What is the same in PHP, and what is not, is in the [README](../README.md#differences-from-php): encrypted and signed documents, the limits of this port, and the bytes of the document written.
+
+## Link bytes
+
+`ExternalLink.URI` is a Go string containing the original bytes. For display, strip a leading `FE FF` byte order mark and decode the remaining pairs with `binary.BigEndian.Uint16` and `utf16.Decode`. Otherwise check `utf8.ValidString` before treating the URI as text. The writer copies the bytes unchanged, even for a URI outside UTF-8.

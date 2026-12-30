@@ -3,6 +3,7 @@ package pdfmerge_test
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -229,6 +230,7 @@ func TestConformanceParserAndXref(t *testing.T) {
 	}
 
 	pdfMap := map[string]string{
+		"xref-live_first": "live_first.pdf", "xref-free_first": "free_first.pdf",
 		"version-basic-14":                         "basic_single.pdf",
 		"version-catalog-override-and-junk-prefix": "quirky_xref.pdf",
 		"xref-fixed-table":                         "basic_single.pdf",
@@ -248,6 +250,29 @@ func TestConformanceParserAndXref(t *testing.T) {
 				got := pdfmerge.EscapeString("a(b)c\\d\r\n\t\b\f")
 				if got != tc.Output {
 					t.Fatalf("got %q, want %q", got, tc.Output)
+				}
+			case "string-octal-digits":
+				got := pdfmerge.UnescapeString(`\8\18\9\79`)
+				if hex.EncodeToString([]byte(got)) != tc.OutputHex {
+					t.Fatalf("got %x, want %s", got, tc.OutputHex)
+				}
+			case "import-overflow-width":
+				if !tc.OK || tc.Output != "infinite" {
+					t.Fatal("expected infinite FPDI width")
+				}
+				doc, err := pdfmerge.NewDocument()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = doc.SetSourceBytes(loadFixturePDF(t, "wide_box.pdf")); err != nil {
+					t.Fatal(err)
+				}
+				tpl, err := doc.ImportPage(1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = doc.GetTemplateSize(tpl, 0, 0); !errors.Is(err, pdfmerge.ErrInvalidDimension) {
+					t.Fatalf("template size: %v, want ErrInvalidDimension", err)
 				}
 			case "string-unescape-escapes-and-octal":
 				got := pdfmerge.UnescapeString("Hello\\(\\)\\\\\\n\\r\\t\\b\\f\\101\\60\\\nSplit\\x")
@@ -296,7 +321,7 @@ func TestConformanceParserAndXref(t *testing.T) {
 				if _, err := pg.ContentStream(); err != nil {
 					t.Fatalf("compressed_xref.pdf content stream failed: %v", err)
 				}
-			case "parser-cyclic-indirect-ref-error":
+			case "xref-live_first", "xref-free_first", "parser-cyclic-indirect-ref-error":
 				p, err := pdfmerge.ParseBytes(loadFixturePDF(t, pdfMap[tc.ID]))
 				if err != nil {
 					t.Fatal(err)
@@ -309,8 +334,8 @@ func TestConformanceParserAndXref(t *testing.T) {
 				if err == nil {
 					_, err = pg.Dictionary()
 				}
-				if err == nil {
-					t.Fatalf("expected cyclic reference error")
+				if (err == nil) != tc.OK {
+					t.Fatalf("page dictionary: %v, want success %t", err, tc.OK)
 				}
 			default:
 				pdfName := pdfMap[tc.ID]
@@ -409,6 +434,7 @@ func TestConformanceReaderPages(t *testing.T) {
 		"page-boxes-fallback-false": {page: 2, fallback: false},
 		"page-inherited-attributes": {page: 3},
 		"page-content-array-concat": {page: 2},
+		"page-length-past-end":      {page: 1},
 		"page-out-of-range-zero":    {page: 0},
 		"page-out-of-range-high":    {page: 2},
 		"page-cyclic-pages-tree":    {page: 1},
