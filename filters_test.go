@@ -9,6 +9,16 @@ import (
 )
 
 func TestDecodeFlate(t *testing.T) {
+	var empty bytes.Buffer
+	writer := zlib.NewWriter(&empty)
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	damaged := empty.Bytes()
+	damaged[len(damaged)-1] ^= 1
+	if got, err := DecodeFlate(damaged, 1024); err != nil || len(got) != 0 {
+		t.Fatalf("empty stream: %q, %v", got, err)
+	}
 	plain := []byte("BT /F1 12 Tf 72 720 Td (Hello Synthetic PDF) Tj ET")
 
 	// Standard zlib stream.

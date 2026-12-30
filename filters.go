@@ -37,8 +37,17 @@ func decodeFlateCounted(data []byte, maxBytes int64, produced *int64, parser *Pa
 
 	// 1. A zlib stream (RFC 1950), read to its end: a truncated or damaged one fails.
 	if zr, err := zlib.NewReader(bytes.NewReader(data)); err == nil {
-		out, readErr := readBounded(zr, maxBytes, produced)
+		var producedHere int64
+		out, readErr := readBounded(zr, maxBytes, &producedHere)
+		if produced != nil {
+			*produced += producedHere
+		}
 		_ = zr.Close()
+		// A checksum error occurs after the complete DEFLATE payload. For an
+		// empty payload both raw fallbacks also return the empty byte string.
+		if errors.Is(readErr, zlib.ErrChecksum) && producedHere == 0 {
+			return []byte{}, nil
+		}
 		if readErr == nil {
 			return out, nil
 		}
