@@ -571,3 +571,13 @@ func TestNameBytes(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestFlateFallbacks(t *testing.T) {
+	input := []byte{0, 0, 7}
+	parser := new(Parser)
+	var decoded int64
+	_, err := decodeFlateCounted(input, 1024, &decoded, parser)
+	if err == nil || parser.covered != 2*int64(len(input)) {
+		t.Fatalf("fallback reads %d, error %v", parser.covered, err)
+	}
+}
