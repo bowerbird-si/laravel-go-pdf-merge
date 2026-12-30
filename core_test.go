@@ -581,3 +581,15 @@ func TestFlateFallbacks(t *testing.T) {
 		t.Fatalf("fallback reads %d, error %v", parser.covered, err)
 	}
 }
+
+func TestRepeatedCompressedBytes(t *testing.T) {
+	p := newParser([]byte(" %note\n 42 0 obj"), Limits{MaxRepeatedCompressedBytes: 3}.withDefaults())
+	if p.xrefStart(0) != p.xrefStart(7) {
+		t.Fatal("object position")
+	}
+	var produced int64
+	_, err := decodeFlateCounted([]byte{0, 0, 7}, 1024, &produced, p)
+	if !errors.Is(err, ErrObjectCountExceeded) || p.repeatedBytes != 3 {
+		t.Fatalf("reads %d, error %v", p.repeatedBytes, err)
+	}
+}

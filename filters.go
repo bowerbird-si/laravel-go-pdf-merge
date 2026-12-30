@@ -52,6 +52,9 @@ func decodeFlateCounted(data []byte, maxBytes int64, produced *int64, parser *Pa
 	// an error is kept: a stream without its checksum yields its content this way.
 	if len(data) > 2 {
 		if parser != nil {
+			if err := parser.chargeRepeated(len(data)); err != nil {
+				return nil, err
+			}
 			if err := parser.chargeCovered(len(data)); err != nil {
 				return nil, err
 			}
@@ -66,6 +69,9 @@ func decodeFlateCounted(data []byte, maxBytes int64, produced *int64, parser *Pa
 
 		// 3. The same deflate stream, this time complete (FPDI's gzinflate()).
 		if parser != nil {
+			if err := parser.chargeRepeated(len(data)); err != nil {
+				return nil, err
+			}
 			if err := parser.chargeCovered(len(data)); err != nil {
 				return nil, err
 			}
@@ -654,6 +660,11 @@ func decodeStreamFilters(raw []byte, dict *Dictionary, limits Limits, decodedByt
 		// The `Crypt` filter leaves its bytes as they are and reads none. A filter charges what
 		// it reads before it runs, so that a decoder that fails is counted too.
 		if filter.Value != "Crypt" && cost.p != nil && (current != nil || cost.rawReadBefore) {
+			if current == nil {
+				if err := cost.p.chargeRepeated(len(input)); err != nil {
+					return nil, err
+				}
+			}
 			if err := cost.p.chargeCovered(len(input)); err != nil {
 				return nil, err
 			}

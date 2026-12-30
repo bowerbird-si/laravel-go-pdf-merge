@@ -1,6 +1,7 @@
 package pdfmerge
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -49,7 +50,10 @@ type Parser struct {
 	// The indirect objects parsed so far.
 	objectsParsed int
 	// Bytes produced by decoding streams so far.
-	decodedBytes int64
+	decodedBytes  int64
+	repeatedBytes int64
+	pageCache     map[*Stream][]byte
+	cachedBytes   int
 	// The memo of the searches of this document for `endstream`.
 	scans scanMemo
 	// Bytes that reads and searches covered so far.
@@ -170,6 +174,19 @@ func (p *Parser) chargeCovered(bytes int) error {
 // checkBytesCovered allows.
 func (p *Parser) checkReadCost() error {
 	return checkBytesCovered(p.covered, len(p.data), p.decodedBytes)
+}
+
+// Repeated compressed input has an independent document budget.
+func (p *Parser) chargeRepeated(n int) error {
+	limit := p.limits.MaxRepeatedCompressedBytes
+	if limit <= 0 {
+		limit = DefaultLimits().MaxRepeatedCompressedBytes
+	}
+	if int64(n) > limit-p.repeatedBytes {
+		return fmt.Errorf("%w: repeated compressed bytes exceed %d", ErrObjectCountExceeded, limit)
+	}
+	p.repeatedBytes += int64(n)
+	return nil
 }
 
 // chargeChainStep counts a step of a chain: a reference followed onto another, or a node of a
@@ -852,7 +869,22 @@ func (p *Parser) decodeStream(stream *Stream) ([]byte, error) {
 // unfilterStream decodes a stream by applying the /Filter and /DecodeParms its dictionary names
 // (PdfStream::getUnfilteredStream in PHP).
 func (p *Parser) unfilterStream(stream *Stream) ([]byte, error) {
-	return p.decodeStream(stream)
+	// Only cache simple Flate page content. Each copy still counts toward decoded bytes.
+	if data, ok := p.pageCache[stream]; ok {
+		return copyRawStream(data, p.limits, &p.decodedBytes)
+	}
+	before := p.decodedBytes
+	data, err := p.decodeStream(stream)
+	if err == nil && stream.Dict != nil && !stream.Dict.Has("DecodeParms") && len(p.pageCache) < 4096 && len(data) <= 8<<20-p.cachedBytes && p.decodedBytes-before == int64(len(data)) {
+		if name, ok := stream.Dict.Get("Filter").(Name); ok && (name.Value == "FlateDecode" || name.Value == "Fl") {
+			if p.pageCache == nil {
+				p.pageCache = make(map[*Stream][]byte)
+			}
+			p.pageCache[stream] = bytes.Clone(data)
+			p.cachedBytes += len(data)
+		}
+	}
+	return data, err
 }
 
 // headerVersion finds the %PDF-N.M pattern in a header line, as preg_match('/%PDF-(\d)\.(\d)/')

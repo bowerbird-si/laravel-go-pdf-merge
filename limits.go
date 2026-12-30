@@ -20,6 +20,9 @@ type Limits struct {
 	// counted over all filter stages. Default: 128 MiB.
 	MaxTotalDecompressedBytes int64
 
+	// MaxRepeatedCompressedBytes caps compressed input read again across streams and retries. Default: 16 MiB.
+	MaxRepeatedCompressedBytes int64
+
 	// MaxNestedObjectDepth caps direct array and dictionary nesting depth.
 	// Matches FPDI's PdfParser::$maxNestedObjectLevel. Default: 20.
 	MaxNestedObjectDepth int
@@ -69,22 +72,26 @@ const MaxLinkValues int64 = 1_000_000
 // DefaultLimits returns conservative security limits suitable for untrusted PDF input.
 func DefaultLimits() Limits {
 	return Limits{
-		MaxInputBytes:             64 * 1024 * 1024,
-		MaxDecompressedBytes:      32 * 1024 * 1024,
-		MaxTotalDecompressedBytes: 128 * 1024 * 1024,
-		MaxNestedObjectDepth:      20,
-		MaxNestedObjectCount:      50000,
-		MaxXrefEntries:            500000,
-		MaxObjectCount:            500000,
-		MaxObjectStreamObjects:    10000,
-		MaxOutputBytes:            256 * 1024 * 1024,
-		MaxPageCount:              100000,
-		TrailerSearchLength:       5500,
+		MaxRepeatedCompressedBytes: 16 << 20,
+		MaxInputBytes:              64 * 1024 * 1024,
+		MaxDecompressedBytes:       32 * 1024 * 1024,
+		MaxTotalDecompressedBytes:  128 * 1024 * 1024,
+		MaxNestedObjectDepth:       20,
+		MaxNestedObjectCount:       50000,
+		MaxXrefEntries:             500000,
+		MaxObjectCount:             500000,
+		MaxObjectStreamObjects:     10000,
+		MaxOutputBytes:             256 * 1024 * 1024,
+		MaxPageCount:               100000,
+		TrailerSearchLength:        5500,
 	}
 }
 
 func (l Limits) withDefaults() Limits {
 	d := DefaultLimits()
+	if l.MaxRepeatedCompressedBytes <= 0 {
+		l.MaxRepeatedCompressedBytes = d.MaxRepeatedCompressedBytes
+	}
 	if l.MaxInputBytes <= 0 {
 		l.MaxInputBytes = d.MaxInputBytes
 	}

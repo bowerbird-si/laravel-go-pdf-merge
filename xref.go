@@ -132,24 +132,30 @@ func parseCrossReference(p *Parser, fileHeaderOffset int) (*crossReference, erro
 		// entry altogether: a stream that cannot be read, or is encrypted, adds nothing. Each
 		// stream is read once, whatever it points at.
 		stmValue, hasStm := section.trailer.Lookup("XRefStm")
-		if stmOffset, found, _ := xrefPosition(stmValue, len(data)); hasStm && found && !readStreams[stmOffset] {
-			readStreams[stmOffset] = true
-			stmSection, failure := readXrefSection(p, saturatingAdd(stmOffset, xref.effectiveHeaderOffset), &totalEntriesSeen, p.newScanMemo())
-			// What reading it covered counts, and a limit is the error of the document.
+		if stmOffset, found, _ := xrefPosition(stmValue, len(data)); hasStm && found {
+			stmOffset = p.xrefStart(saturatingAdd(stmOffset, xref.effectiveHeaderOffset))
 			if err := p.checkReadCost(); err != nil {
 				return nil, err
 			}
-			if failure != nil {
-				if isLimitError(failure.err) {
-					return nil, failure.err
+			if !readStreams[stmOffset] {
+				readStreams[stmOffset] = true
+				stmSection, failure := readXrefSection(p, stmOffset, &totalEntriesSeen, p.newScanMemo())
+				// What reading it covered counts, and a limit is the error of the document.
+				if err := p.checkReadCost(); err != nil {
+					return nil, err
 				}
-			} else {
-				for i := len(stmSection.entries) - 1; i >= 0; i-- {
-					hybridEntries = append(hybridEntries, stmSection.entries[i])
+				if failure != nil {
+					if isLimitError(failure.err) {
+						return nil, failure.err
+					}
+				} else {
+					for i := len(stmSection.entries) - 1; i >= 0; i-- {
+						hybridEntries = append(hybridEntries, stmSection.entries[i])
+					}
 				}
 			}
-		}
 
+		}
 		sections = append(sections, section)
 		if prevValue, hasPrev := section.trailer.Lookup("Prev"); hasPrev {
 			next, found, err := xrefPosition(prevValue, len(data))
@@ -303,6 +309,25 @@ func findStartXref(p *Parser) (int, error) {
 		return invalidDataErr()
 	}
 	return position, nil
+}
+
+// Normalize the position using the same whitespace and comment rules as nextToken.
+func (p *Parser) xrefStart(offset int) int {
+	if offset >= len(p.data) {
+		return len(p.data)
+	}
+	r := newByteReader(p.data)
+	r.seek(offset)
+	for {
+		r.skipWhitespace()
+		if r.pos >= len(p.data) || p.data[r.pos] != '%' {
+			break
+		}
+		r.pos++
+		r.readLineMax(1024)
+	}
+	p.cover(r.pos - offset)
+	return r.pos
 }
 
 // readXrefSection reads the cross-reference section at offset (CrossReference::readXref and

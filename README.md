@@ -8,6 +8,14 @@ Go port of [`setasign/fpdi`](https://github.com/Setasign/FPDI) and [`webklex/lar
 
 The root `pdfmerge` package depends only on the Go standard library and enforces bounded security limits for untrusted PDF input. The `laravelpdfmerge` subpackage integrates with Laravel for Go (`go.laravel.com` v0.7.0) for service registration, multipart uploads, storage disks, and HTTP PDF responses.
 
+## Shared page content
+
+The parser reuses up to 8 MiB of decoded Flate page content. Each copy
+still counts toward the decoded byte limit. Repeated reads of compressed
+input, including Flate retries, have a separate 16 MiB budget per document.
+Set `Limits.MaxRepeatedCompressedBytes` to adjust it. Different offsets that point to the
+same hybrid cross-reference stream count once.
+
 ## Quick start
 
 ```sh
