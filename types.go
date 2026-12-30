@@ -122,7 +122,7 @@ func UnescapeName(s string) string {
 func EscapeName(s string) string {
 	var b strings.Builder
 	changed := false
-	for i := range s {
+	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c <= 0x21 || c >= 0x7e || isPDFDelimiter(c) || c == '#' {
 			if !changed {

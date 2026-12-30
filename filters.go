@@ -14,7 +14,7 @@ import (
 //
 // PHP equivalent: setasign\Fpdi\PdfParser\Filter\Flate::decode().
 func DecodeFlate(data []byte, maxBytes int64) ([]byte, error) {
-	return decodeFlateCounted(data, maxBytes, nil)
+	return decodeFlateCounted(data, maxBytes, nil, nil)
 }
 
 // tally adds to a count what a decoder made.
@@ -27,7 +27,7 @@ func tally(produced *int64, bytes int) {
 // decodeFlateCounted is [DecodeFlate], adding to produced what each attempt decodes before it
 // ends, also when it fails: a decoder that fails after making its output costs the same as one
 // that does not.
-func decodeFlateCounted(data []byte, maxBytes int64, produced *int64) ([]byte, error) {
+func decodeFlateCounted(data []byte, maxBytes int64, produced *int64, parser *Parser) ([]byte, error) {
 	if maxBytes <= 0 {
 		maxBytes = DefaultLimits().MaxDecompressedBytes
 	}
@@ -51,6 +51,11 @@ func decodeFlateCounted(data []byte, maxBytes int64, produced *int64) ([]byte, e
 	// of the data, so what follows is read as a deflate stream, and whatever was decoded before
 	// an error is kept: a stream without its checksum yields its content this way.
 	if len(data) > 2 {
+		if parser != nil {
+			if err := parser.chargeCovered(len(data)); err != nil {
+				return nil, err
+			}
+		}
 		out, readErr := readPartial(flate.NewReader(bytes.NewReader(data[2:])), maxBytes, produced)
 		if errors.Is(readErr, ErrDecompressedSizeExceeded) {
 			return nil, readErr
@@ -60,6 +65,11 @@ func decodeFlateCounted(data []byte, maxBytes int64, produced *int64) ([]byte, e
 		}
 
 		// 3. The same deflate stream, this time complete (FPDI's gzinflate()).
+		if parser != nil {
+			if err := parser.chargeCovered(len(data)); err != nil {
+				return nil, err
+			}
+		}
 		fr := flate.NewReader(bytes.NewReader(data[2:]))
 		out, readErr = readBounded(fr, maxBytes, produced)
 		_ = fr.Close()
@@ -650,7 +660,7 @@ func decodeStreamFilters(raw []byte, dict *Dictionary, limits Limits, decodedByt
 		}
 		switch name := filter.Value; name {
 		case "FlateDecode", "Fl":
-			decoded, err := decodeFlateCounted(input, maxBytes, decodedBytes)
+			decoded, err := decodeFlateCounted(input, maxBytes, decodedBytes, cost.p)
 			if err != nil {
 				return nil, totalOrError(*decodedBytes, limits, err)
 			}

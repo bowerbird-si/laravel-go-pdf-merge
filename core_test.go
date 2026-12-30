@@ -565,3 +565,9 @@ func TestIncrementalXrefPrevAndFaultyShift(t *testing.T) {
 		t.Fatalf("preamble PDF PageCount got (%d, %v), want 1", cnt, err)
 	}
 }
+
+func TestNameBytes(t *testing.T) {
+	if got := EscapeName("text/éx"); got != "text#2f#c3#a9x" {
+		t.Fatal(got)
+	}
+}

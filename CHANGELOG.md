@@ -6,6 +6,10 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+### Fixed
+
+- Escape every byte of PDF names and count each Flate decoding attempt.
+
 ### Deprecated
 
 - `Version` retains its current value. Read the module version from `runtime/debug.ReadBuildInfo` instead.
