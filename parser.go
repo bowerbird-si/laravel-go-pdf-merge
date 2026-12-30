@@ -1011,3 +1011,20 @@ func isLimitError(err error) bool {
 		errors.Is(err, ErrDecompressedSizeExceeded) || errors.Is(err, ErrOutputSizeExceeded) ||
 		errors.Is(err, ErrInputSizeExceeded)
 }
+
+// ObjectNumbers lists the active cross-reference entries in unspecified order.
+// An incremental writer can inspect these objects for references before assigning
+// new numbers. This corresponds to the entries of FPDI's CrossReference.
+//
+//	numbers, err := parser.ObjectNumbers()
+func (p *Parser) ObjectNumbers() ([]int, error) {
+	table, err := p.xrefTable()
+	if err != nil {
+		return nil, err
+	}
+	numbers := make([]int, 0, len(table.entries))
+	for id := range table.entries {
+		numbers = append(numbers, id)
+	}
+	return numbers, nil
+}
